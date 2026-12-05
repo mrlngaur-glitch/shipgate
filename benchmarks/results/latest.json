@@ -1,0 +1,37 @@
+{
+  "generated_at": "2026-12-05T06:23:27Z",
+  "python_executable": "C:\\Temp\\sg_p15_2026-12-05\\clone\\.venv\\Scripts\\python.exe",
+  "platform": "win32",
+  "sample_count": 500,
+  "target_p99_ms": 10.0,
+  "baseline": {
+    "label": "baseline: bare interpreter startup",
+    "n": 500,
+    "mean_ms": 63.366,
+    "p50_ms": 59.009,
+    "p95_ms": 87.75,
+    "p99_ms": 161.95,
+    "max_ms": 262.397
+  },
+  "hooks": [
+    {
+      "label": "shipgate.hooks.pretooluse",
+      "n": 500,
+      "mean_ms": 106.284,
+      "p50_ms": 103.867,
+      "p95_ms": 133.356,
+      "p99_ms": 159.995,
+      "max_ms": 209.917
+    },
+    {
+      "label": "shipgate.hooks.posttooluse",
+      "n": 500,
+      "mean_ms": 122.839,
+      "p50_ms": 116.378,
+      "p95_ms": 178.107,
+      "p99_ms": 205.966,
+      "max_ms": 233.676
+    }
+  ],
+  "passes_target": false
+}

@@ -1,0 +1,606 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+  schedule:
+    # D19 (2026-11-11 founder ruling): the gated Stop-hook condition runs only the
+    # `not slow` subset, so the FULL suite needs an independent regular cadence —
+    # this nightly run (plus every push/PR above) is it. Nothing is exempt, only
+    # split by the hook's 60s command budget.
+    - cron: "17 3 * * *"
+
+permissions:
+  contents: read
+
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1 (node24; v4.4.0 was node20, deprecated)
+
+      - uses: actions/setup-python@5fda3b95a4ea91299a34e894583c3862153e4b97  # v7.0.0 (node24; v5.6.0 was node20, deprecated)
+        with:
+          python-version: "3.12"
+
+      - name: Install (pinned, hash-verified)
+        run: |
+          python -m pip install --upgrade pip
+          pip install --require-hashes -r requirements.lock
+          pip install -e . --no-deps
+
+      # ---------------------------------------------------------------
+      # Anti-vacuous gate.
+      # ShipGate's flagship rule is that a check observing nothing never
+      # renders green. If our OWN suite could pass on zero collected tests,
+      # we would fail our own litmus before shipping a single verdict.
+      # This is the first thing a hostile reader will check.
+      # ---------------------------------------------------------------
+      - name: Assert the test suite is not vacuous
+        run: |
+          COLLECTED=$(python -m pytest --collect-only -q 2>/dev/null | grep -c '::' || true)
+          echo "Collected tests: $COLLECTED (minimum: $MIN_TESTS)"
+          if [ "$COLLECTED" -lt "$MIN_TESTS" ]; then
+            echo "::error::VACUOUS SUITE — collected $COLLECTED tests, minimum is $MIN_TESTS."
+            echo "A green build that observed nothing is not a green build."
+            exit 1
+          fi
+        env:
+          # Raise this as the suite grows. It must never be lowered to make CI pass —
+          # lowering it is a silently moved goalpost.
+          #
+          # Running total, each addition tied to the real test file and the real gap
+          # it closed, verified via `pytest --collect-only -q | grep -c '::'` locally
+          # each time:
+          #   328 baseline
+          # + 3  tests/unit/test_checkers.py — undecodable-byte decode-fix regression
+          #      tests (+2) and the command_succeeds unhandled-thread-exception
+          #      hygiene test (+1)
+          # + 2  tests/unit/test_pytest_reporter.py — an A/B/C repro proving
+          #      collect_test_count/run_pytest survive a conftest that prints a byte
+          #      the host locale can't decode
+          # + 5  tests/unit/test_gate_orchestrator.py — the full A/B/C control against
+          #      evaluate_gate directly (+3), plus the fail-closed dispatch wrapper
+          #      proven independently of decoding (+2)
+          # + 1  tests/integration/test_hooks_e2e.py — the same A/B/C control C,
+          #      through a real `python -m shipgate.hooks.stop` subprocess
+          # = 339 — a regression in the frozen verdict path, fixed and demonstrated live
+          # + 5  tests/integration/test_hooks_e2e.py — the Stop hook's outer fail-open
+          #      catch also swallowed a broken ledger; escalation from
+          #      silent-but-recorded to a loud block, tested against real
+          #      corrupted/occupied/ACL-denied .shipgate state
+          # + 5  tests/unit/test_hooks.py — the marker helpers and the escalation
+          #      sequence exercised directly
+          # = 349
+          # + 16 tests/unit/test_report.py — the Ship Report's data layer: real
+          #      red/green evaluations, the blast-radius count and ledger receipt, the
+          #      gate-unavailable marker, --verify pass/tamper/growth
+          # + 14 tests/unit/test_cli_report.py — status/report exit codes, --verify
+          #      wiring, and a corrupt-ledger-crashed-into-a-traceback gap found live
+          #      while demonstrating the build
+          # + 1  tests/unit/test_hooks.py — the end-to-end secret-as-a-dict-key
+          #      redaction test
+          # = 380
+          # + 2  tests/unit/test_report.py — verify_receipt catching a real tampered
+          #      `events` row, not just `verdicts`, plus the "names all three tables"
+          #      wording check
+          # + 5  net new, tests/unit/test_cli_report.py — 6 added (an events-tamper
+          #      repro against report and status, the --verify events-naming check,
+          #      the healthy-chain wording check, and the --verify-defaults-on /
+          #      --no-verify split); 1 removed (the old verify-is-opt-in test,
+          #      superseded by the defaults-on pair)
+          # = 387 — a subtotal, closing a launch-blocking gap before this project's own
+          #   completion gate was allowed to certify itself. Superseded below — this is
+          #   no longer the current count.
+          # + 5  tests/unit/test_hooks.py — the unresolvable-cwd Gate C blocker: a
+          #      parametrized no-directory-created + non-empty-stderr regression across
+          #      all three hooks (+3), the cwd-is-a-file-not-a-directory edge case (+1),
+          #      and open_project_ledger's own ProjectRootUnresolvableError raised
+          #      directly, isolated from any one hook's wrapping (+1)
+          # + 1  tests/unit/test_cli_declare_task_class.py — requirement (c): the
+          #      NoSessionRecordedError message names the unresolvable-cwd possibility
+          #      honestly instead of asserting hooks simply haven't fired yet
+          # = 393 — a subtotal. Superseded below — this is no longer the current count.
+          # + 3  tests/integration/test_hooks_e2e.py — the stdin-decode fix (P24): two
+          #      real cp932/ascii-host regressions proving the Stop hook still blocks
+          #      on genuine non-ASCII payload bytes, plus a genuinely-malformed-UTF-8
+          #      case sent on real stdin, asserting a refusal, not a crash
+          # + 1  tests/unit/test_verdicts.py — the ALL_VERDICTS-out-of-sync-with-the-
+          #      enum regression: patches a real 8th Verdict member into an isolated
+          #      copy of taxonomy.py and asserts the import itself refuses it
+          # = 397 — a subtotal. Superseded below — this is no longer the current count.
+          # + 16 tests/unit/test_analyze.py — the new `shipgate analyze` command's six
+          #      hard constraints (read-only, every ledger verified, the vacuous-pass
+          #      rule, never printing raw payloads, no network, dogfood-corpus
+          #      out-of-scope), plus discovery/aggregation. (Corrected count: this line
+          #      originally said 21, misattributing 5 of test_cli_analyze.py's own
+          #      tests to this file — the arithmetic below never actually summed to the
+          #      MIN_TESTS value it produced. 16 + 5 = 21 is the real split; found
+          #      re-deriving this comment for the README pass, not by the founder.)
+          # + 5  tests/unit/test_cli_analyze.py — the CLI wrapper's exit codes and
+          #      repeatable --roots wiring
+          # = 418 — a subtotal. Superseded below — this is no longer the current count.
+          # + 7  tests/unit/test_analyze.py — Findings 1 and 2 (founder review, real-
+          #      data verification against a real ledger): the activity window and
+          #      token totals were hand-seeded with columns production never
+          #      populates, hiding both defects; one new test drives the real
+          #      shipgate.hooks.pretooluse subprocess to build its fixture, the rest
+          #      cover the corrected TokenMetric/AggregatedTokenMetric mechanism
+          # = 425 — a subtotal. Superseded below — this is no longer the current count.
+          # + 4  tests/unit/test_archive_boundary.py — the never-publish export-ignore
+          #      boundary (P31): two closed-world enumeration tests (a new top-level
+          #      or docs/ path with no publish/never-publish ruling fails loud), one
+          #      vacuous-pass guard on the archive command itself, one real
+          #      `git archive HEAD` invocation asserting zero never-publish members —
+          #      confirmed to actually go red by reintroducing the real bug this
+          #      session found (an unescaped space silently defeating a pattern) on a
+          #      throwaway branch, then discarding it; this floor rose from the fix,
+          #      not a padded count.
+          # = 429 — a subtotal. Superseded below — this is no longer the current count.
+          #
+          # ---------------------------------------------------------------------------
+          # Doc-sync record (2026-08-19). README.md / SECURITY.md's own prose has now
+          # drifted from this exact suite-size number three separate times.
+          # tests/unit/test_docs_reality.py checks
+          # both files' "this commit" test-count claims against this ledger's own
+          # MIN_TESTS mechanically, instead of relying on a human remembering to grep
+          # for every stale digit by hand.
+          #
+          # The same test also checks every non-historical GitHub Actions run URL
+          # README.md/SECURITY.md cite against LATEST_CI_RUN_ID below -- the one thing
+          # this repo can record about "the most recent run" without a network call.
+          # This is NOT queried live from GitHub (no network calls from tests, matching
+          # the hooks' own no-network rule) -- it is a value updated BY HAND, at the
+          # same time as MIN_TESTS, whenever a new CI run's result is folded into the
+          # docs' prose. A citation of a deliberately-historical run (e.g. "the first
+          # real run ever") is exempt from this check by an explicit, reasoned allowlist
+          # in the test file itself, not by any inference this comment or that test can
+          # make on its own.
+          LATEST_CI_RUN_ID: "34025172117"  # CI's 7th real run -- see SECURITY.md's own run history
+          # ---------------------------------------------------------------------------
+          # + 3  tests/unit/test_docs_reality.py — the doc-sync mechanism above: (1)
+          #      MIN_TESTS vs. the actual `pytest --collect-only` count must already
+          #      agree with each other before either is trusted against the docs, (2)
+          #      every "this commit" test-count claim in README.md matched against real
+          #      collected count via one literal anchor per claim, not a blanket
+          #      digit-scan, (3) every non-exempt GitHub Actions run URL in README.md/
+          #      SECURITY.md matches LATEST_CI_RUN_ID above. Watched RED against the
+          #      stale "425" prose before README.md/SECURITY.md were corrected in the
+          #      same session (the assertion messages themselves name the exact stale
+          #      value found).
+          # = 432 — a subtotal. Superseded below — this is no longer the current count.
+          # + 5  tests/unit/test_latency_bench.py — task 3.6's own vacuous-pass guard
+          #      (PHASE_PLAN.md 3.6, binding constraint 2): the nearest-rank percentile
+          #      helper against known data, the guard refusing a below-floor sample
+          #      count before spawning anything, the guard firing on a REAL subprocess
+          #      (`tests/fixtures/noop_hook.py`) that exits 0 but never touches the
+          #      ledger, and a negative control proving the same guard does NOT fire
+          #      against the real `pretooluse` hook doing real work.
+          # = 437 — a subtotal. Superseded below — this is no longer the current count.
+          # + 1  tests/unit/test_analyze.py — founder-found discovery defect: `--roots
+          #      <single-project-dir>` (the most obvious first invocation) returned
+          #      nothing, because discover_ledgers only ever globbed a root's
+          #      subdirectories, never the root's own .shipgate/ledger.db
+          # + 3  tests/unit/test_analyze.py — founder-found statistics-integrity defect:
+          #      a synthetic perf fixture (2000 sessions, one identical timestamp) was
+          #      aggregated as an ordinary "100% green" project; ProjectStats.
+          #      looks_synthetic flags the data-derived signature (>1 session sharing one
+          #      identical first/last-activity timestamp) and render.py excludes it,
+          #      named not silently, from the cross-project totals
+          # = 441 — a subtotal. Superseded below — this is no longer the current count.
+          # + 2  tests/unit/test_docs_reality.py — the doc-sync mechanism closes the one
+          #      gap Defect 1 (P34) proved was still open: README.md row 10's hand-typed
+          #      "committed run measured N ms" and benchmarks/RESULTS.md's own generated
+          #      header are now anchored against benchmarks/results/latest.json (the
+          #      actual data artifact), not left to drift silently the next time
+          #      benchmarks/ is regenerated without re-pasting both by hand.
+          # = 443 — a subtotal. Superseded below — this is no longer the current count.
+          # + 8  tests/unit/test_checkers.py — the Sixth founder finding (two real
+          #      pilot-verdict defects, found by testing the self-gating proposal
+          #      instead of reading it): 4 direct unit tests of the fixed
+          #      _pytest_extra_args tokenizer (the pilots' own literal backslash-path
+          #      command shape, a quoted-path form, forward-slash/bare forms
+          #      unchanged, a genuine non-pytest command still rejected), 2 for
+          #      check_tests_pass (the exact pilot command shape against a real
+          #      venv with no pytest installed renders unverified-vacuous, not
+          #      contradicted — proven RED against the pre-fix code before the fix
+          #      landed; a real failure through the same command shape still renders
+          #      contradicted, the negative control), 2 for check_command_succeeds
+          #      (a real, reproduced "ruff not on PATH" case renders unverified, not
+          #      contradicted — also proven RED before the fix; a real resolvable
+          #      failure still renders contradicted).
+          # = 451 — the count as of the Sixth founder finding
+          #
+          # +7 — Seventh founder finding (the Sixth founder finding's own fix
+          #      introduced a new false-GREEN: check_tests_pass recognized an
+          #      explicitly-named interpreter path but reporters.pytest_reporter.
+          #      run_pytest still silently substituted sys.executable, crediting
+          #      this gate's own venv/suite to a path that may not even exist —
+          #      reproduced live in a real pilot project's own data). 2 direct tests of
+          #      reporters.pytest_reporter's new base_argv parameter (a
+          #      nonexistent base_argv executable raises OSError through both
+          #      collect_test_count and run_pytest, proving it's genuinely
+          #      threaded through, not silently ignored) + 1 confirming
+          #      PytestResult.command reflects the provided base_argv. 4 in
+          #      shipgate.gate.checkers: the causally-correct version of the
+          #      named-interpreter-with-pytest-absent test (a real test file
+          #      present this time, so a wrongly-substituted sys.executable WOULD
+          #      render a false verified — proven RED against the pre-fix code);
+          #      the founder's own literal nonexistent-interpreter repro (must
+          #      render unverified, never verified); the recorded-reason test
+          #      (evidence must name both the shipfile command and what actually
+          #      ran); and the pytest_executable-path shape (a shipfile naming
+          #      pytest's own executable directly, not python -m pytest).
+          # = 458 — a subtotal. Superseded below — this is no longer the current count.
+          #
+          # + 8 — PHASE_PLAN.md P40 (hook-installed self-poisoning, PHASE_PLAN.md P38 item
+          #      3, fixed at the root): shipgate/gate/checkers.py's check_runtime_evidence
+          #      searched EVERY event indiscriminately, including record_type='gate_evaluation'
+          #      (which embeds a prior CONTRADICTED reason quoting the exact marker it
+          #      searched for) — a real false-GREEN mechanism, reproduced live via a real
+          #      two-write ledger sequence before being fixed. Fixed with an explicit
+          #      allowlist of genuinely-observed record types (pretooluse_hook,
+          #      posttooluse_hook, stop_hook), never a denylist of the gate's own
+          #      self-generated ones. tests/unit/test_checkers.py: 3 negative-control tests
+          #      (one per allowlisted type, proving the fix didn't collapse into never
+          #      finding anything real), 4 parametrized tests enumerating the full closed
+          #      set of excluded self-generated record types (gate_evaluation,
+          #      gate_shipfile_invalid, high_risk_change, high_risk_change_refused), 1
+          #      reproducing the exact P38 sequence end-to-end (a real CONTRADICTED reason
+          #      written into a real gate_evaluation event, then asserting a second
+          #      evaluation still renders CONTRADICTED, not a false VERIFIED) — confirmed
+          #      RED against the pre-fix code first (git stash on checkers.py alone), all
+          #      5 new/changed assertions failing for the stated reason, not a stub error.
+          # = 466 — a subtotal. Superseded below — this is no longer the current count.
+          # + 2  tests/unit/test_report.py and tests/unit/test_cli_report.py — Finding 8
+          #      systematic integrity pass: every rendered Ship Report input enumerated
+          #      with its source and whether --verify's hash-chain re-derivation covers it;
+          #      one data-layer test, one CLI-output wording test.
+          # = 468 — a subtotal. Superseded below — this is no longer the current count.
+          # + 8  tests/unit/test_hook_wiring.py — Session 043, fleet-rollout D-3 defect
+          #      (a pilot project's own analyst, reviewing independently, found `shipgate
+          #      status --project-dir .` printing GATE: GREEN on a project whose every
+          #      hook interpreter path was dead — status/report only read what's already
+          #      in the ledger and never look at .claude/settings.json, so a hook gone
+          #      silently dark is invisible to them by construction). New
+          #      shipgate.doctor.wiring.check_hook_wiring, wired into `shipgate doctor`
+          #      as a second, always-run section: no-settings.json and no-shipgate-hooks
+          #      are both vacuous (not a pass), a dead interpreter path is a hard failure,
+          #      a module that fails to import under a real interpreter is a hard
+          #      failure, a genuinely-working real-interpreter/real-module pair is OK,
+          #      and ledger staleness (missing entirely, or last-written >3 days ago) is
+          #      a warning only, never a hard fail — a dormant-but-fine project must not
+          #      be told it's broken. Reproduced the exact live defect first (real
+          #      `doctor` run against a pilot project's actual dead hooks, all three
+          #      interpreters confirmed nonexistent-on-disk independently before any fix
+          #      landed), then verified the fix by re-running `doctor` against two other pilot
+          #      projects after repairing their hooks to the correct live path (they had the
+          #      same defect: repaired to a path on a dead drive in an earlier session,
+          #      never the live tree) and seeing zero failures.
+          # = 476 — a subtotal. Superseded below — this is no longer the current count.
+          # + 2  tests/integration/test_cli_e2e.py and tests/unit/test_hook_wiring.py —
+          #      Session 044, a pilot project's own analyst, F-1/F-2: 1 end-to-end regression
+          #      test proving a real wiring failure now forces `doctor`'s exit code to 1
+          #      even when the shipfile is vacuous (previously 3 always won under plain
+          #      max(), so a genuinely dead hook could never move the exit code at all --
+          #      reproduced live: one pilot project with 3 dead hooks and two others both healthy
+          #      all reported the identical exit 3), 1 unit test proving the dead-
+          #      interpreter remedy text now names a non-interactive path instead of the
+          #      bare `shipgate init --project-dir .` that prompts and aborts on null
+          #      stdin.
+          # = 478 — a subtotal. Superseded below — this is no longer the current count.
+          # + 1  tests/integration/test_cli_e2e.py — Session 045, supervisor-via-
+          #      pilot-project review: a project with a genuinely clean shipfile but no
+          #      `.claude/settings.json` at all (shipgate init never run) now renders
+          #      exit 3, not a silent 0 -- deliberate design decision, exit codes are a
+          #      strict priority ladder (broken > vacuous > clean) over each half's own
+          #      named tier, replacing the previous ad-hoc per-branch max()/override
+          #      calls (the same shape that caused the F-2 defect once already).
+          # = 479 — a subtotal. Superseded below — this is no longer the current count.
+          # + 1  tests/unit/test_hook_wiring.py — Session 046, pilot-supervisor,
+          #      evidence-framing finding: the hook-wiring freshness check used to read
+          #      .shipgate/ledger.db's own file mtime, which reflects the most recent
+          #      write from *any* source -- demonstrated live against a pilot project's own
+          #      ledger that a CLI-only write made the file look under a day old while
+          #      no hook had actually fired since 2026-08-19. Fixed: freshness is now
+          #      derived from the most recent events row whose record_type only a real
+          #      hook writes (pretooluse_hook/posttooluse_hook/stop_hook), with its own
+          #      distinct message when the ledger has real activity but none of it is
+          #      genuinely hook-sourced. Net +1 test (two existing tests rewritten
+          #      against real ledger fixtures instead of an empty placeholder file; one
+          #      new test for the CLI-only-activity case).
+          #   + 9 in Session 047 (pilot finding, pilot project 2026-09-11): 5 pinning the
+          #      project-fingerprint fix (contents are never read; oversize files are
+          #      excluded AND counted; the digest is stable on an unchanged tree but
+          #      moves on a real edit; a freshly-written tree refuses to be compared at
+          #      all, which preserves design decision 4's never-over-detect invariant
+          #      that metadata hashing would otherwise have broken; the shared file walk
+          #      prunes ignored directories without descending) and 3 pinning the fail-loud gate (an abandoned
+          #      gate evaluation is recorded as gate_incomplete against the session that
+          #      abandoned it; consecutive healthy sessions never manufacture one; a
+          #      green gate announces itself instead of exiting silently). Root cause
+          #      fixed: compute_project_fingerprint read every byte of every walked file
+          #      — 47.2 GB across 17,692 files, 297.03s measured on the pilot's tree, on
+          #      every single Stop — which was the real reason the gate could not finish,
+          #      NOT the done_conditions command the report attributed it to.
+          #   + 2 in Session 047 rollout prep: re-running `init` now adds a missing
+          #      `timeout` to an ALREADY-INSTALLED hook entry (the §1c fix previously
+          #      reached only brand-new installs, i.e. nobody in the existing fleet), and
+          #      never overrides a `timeout` the user set deliberately.
+          # = 491 — a subtotal. Superseded below — this is no longer the current count.
+          # + 4  tests/unit/test_hook_wiring.py + tests/unit/test_discipline_init.py —
+          #      Session 048 (pilot project, 2026-09-21), P0 root cause: hook commands
+          #      were never quoted, and every real interpreter path in the fleet
+          #      sat under a directory with a space -- so every hook in all 13
+          #      fleet projects has been failing silently at the shell (Claude Code
+          #      runs hook commands through Git Bash on Windows) since install; the
+          #      existing argv-parse doctor check could not see this because it never
+          #      executes anything through a shell. Fixed: interpreter paths are now
+          #      quoted (hook commands and the CLAUDE.md CLI-invocation doctrine block,
+          #      both `shipgate/discipline/templates.py`), and `shipgate doctor` gained
+          #      a second, independent check that runs the exact configured command
+          #      string through the real resolved Git Bash (`shutil.which`, not a bare
+          #      `"bash"` -- found live, mid-build, that an unqualified `"bash"` under
+          #      `subprocess.run` resolves to `System32\bash.exe`, the WSL launcher, via
+          #      Windows's CreateProcess search order, which checks System32 before
+          #      PATH -- a second real defect this session's own regression tests
+          #      would otherwise have silently passed against the wrong bash). 2 tests
+          #      pin the quoting fix (unquoted-with-a-space fails, quoted passes,
+          #      against the real interpreter path this repo already has); 1 pins the
+          #      end-to-end doctor-red-then-green repair via a plain `shipgate init`
+          #      re-run (no new `--repair-hooks` flag needed -- the existing
+          #      suffix-matched settings.json merge already overwrites a stale command
+          #      in place); 1 pins the CLAUDE.md doctrine block no longer emitting a
+          #      bare `shipgate`.
+          # = 495 — the current count
+          #      Session 053 (Phase A, fleet hook-silence fix): +11. read_hook_input's
+          #      cwd env-fallback (DEVIN_PROJECT_DIR / CLAUDE_PROJECT_DIR) and the
+          #      matcher "*" -> "" repair get 7 pins in test_hooks.py (payload cwd
+          #      authoritative, Devin-shape resolution, e2e ledger row, bogus-env
+          #      fallthrough, loud exit-1 x3 entrypoints) and 4 in
+          #      test_discipline_init.py (fragment emits "", "*" repaired in place,
+          #      user matcher preserved, non-ShipGate group untouched). The missing-
+          #      required-field skip test now pins session_id — missing cwd is the
+          #      exit-1 case by design.
+          # = 506 — a subtotal. Superseded below — this is no longer the current count.
+          # + 11 tests/unit/test_ledger.py — D18 Phase B (Session 063+): the
+          #      BEGIN-IMMEDIATE chained-write serialization (concurrency race ->
+          #      zero forks, bounded busy-timeout exhaustion, ambient-transaction
+          #      refusal, outside-transaction insert refusal) and the fork-vs-tamper
+          #      classification (planted 2- and 3-child forks, missing-parent and
+          #      forward-pointing linkage as tamper, genesis fork, tamper-beats-fork
+          #      precedence, per-table inspection)
+          # + 2  tests/unit/test_analyze.py — a forked ledger reported as kind
+          #      "forked" (FORKED in render, never TAMPERED), and a forked + a
+          #      tampered ledger reported as their own kinds side by side
+          # + 1  tests/unit/test_report.py — verify_receipt on a forked ledger:
+          #      verified=False, status "forked", detail says "not tampering"
+          # + 2  tests/unit/test_checkers.py — D26 (Session 063+): the re-authored
+          #      "hook_event_name" marker verifies a working install; the old prose
+          #      marker still correctly contradicts (documents that detail must be
+          #      a real payload substring)
+          # = 522 — a subtotal. Superseded below — this is no longer the current count.
+          # + 9  tests/unit/test_redaction.py — C2 (Session 064+): the long-key
+          #      guard is now shape-aware, not a bare 40-char cap. The 42-char
+          #      gate_evaluation field name survives (snake_case + camelCase),
+          #      while 60-char API keys, 64-char hex, camel-humped high-entropy
+          #      tokens, single-blob passphrases, over-ceiling identifier slugs,
+          #      embedded secret runs and secrets in values all still redact.
+          # = 531 — a subtotal. Superseded below — this is no longer the current count.
+          # + 9  tests/unit/test_hooks.py — D3 (Session 064+): stop-gate failure
+          #      recording. Unreadable shipfile + planted crashes land gate_failure
+          #      rows (failure_class/stage/condition/duration/error_class); a killed
+          #      gate's enriched gate_incomplete names the in-flight condition via
+          #      the new gate_progress trail; recorded crashes close their sentinel
+          #      (never double-reported as abandoned); the next Stop hook surfaces
+          #      each failure exactly once; a crash in the failure-recorder itself
+          #      and a busy failure on a progress row both provably never take the
+          #      gate down.
+          # = 540 — a subtotal. Superseded below — this is no longer the current count.
+          # + 5  tests/unit/test_cli_declare_task_class.py — D2 (Session 064+ P2):
+          #      declare-task-class session identity now binds to the caller's own
+          #      PreToolUse pointer row (fresh + carrying the declare command) or an
+          #      explicit --session/SHIPGATE_SESSION_ID — never newest-row-wins; a
+          #      quiet session attaches to itself, a dead-hook caller is refused
+          #      loudly, and the event payload records the attribution source.
+          # = 545 — a subtotal. Superseded below — this is no longer the current count.
+          # + 2  tests/unit/test_analyze.py — D5 (Session 064+ P2): supersession-marked
+          #      rows are excluded from gate-evaluation verdict inputs (still present
+          #      in the raw ledger, count surfaced); unmarked ledgers report zero.
+          # = 547 — a subtotal. Superseded below — this is no longer the current count.
+          # + 1  tests/unit/test_hooks.py — C1 proof (Session 065, backtest week 0):
+          #      a secret planted inside `last_assistant_message` prose is redacted
+          #      through the real Stop-hook write path; the message field survives
+          #      scrubbed, never blanked (criterion 5 depends on it).
+          # = 548 — a subtotal. Superseded below — this is no longer the current count.
+          # + 23 tests/unit/test_analyze_coverage.py — D23/D27 coverage model
+          #      (Session 070): enrolment-complement gaps (enrolled-no-ledger vs
+          #      unenrolled — a hole found live) and unrecordable-path detection
+          #      (Devin local-tools bridge connects in client logs, honest bounds —
+          #      invocation-line counting, windowed scan, unreadable-file counting).
+          # = 571 — a subtotal. Superseded below — this is no longer the current count.
+          # + 19 tests/unit/test_analyze_strays.py — D25 stray-ledger discovery
+          #      (Session 071+): recursive pruned walk for .shipgate/ledger.db
+          #      outside declared project locations, same read-only verify
+          #      machinery, shell classification, linked-worktree/submodule
+          #      labels, never-aggregate pinned by test.
+          # = 590 — a subtotal. Superseded below — this is no longer the current count.
+          # + 12 tests/unit/test_analyze_coverage.py — D28 tri-state hook-coverage
+          #      class (Session 076): classify_hook_coverage purity pins (live /
+          #      silent-never / silent-stale / silent-with-newer-CLI / unparseable /
+          #      not-recordable / window edge), the hook-vs-CLI record_type boundary
+          #      (gate_evaluation can never count as hook evidence), and the render
+          #      lines for all three classes + the D21 session-scope note
+          # = 602 — a subtotal. Superseded below — this is no longer the current count.
+          # + 5  tests/unit/test_analyze_coverage.py — D28 forked-ledger coverage-only
+          #      read (Session 078, founder-ruled "allow" 2026-11-12): forked + recent
+          #      hook row → hooked-live with the "row-level read, not
+          #      aggregate-verified" qualifier beside FORKED; forked + stale/no hook
+          #      rows → hooked-silent with qualifier; tampered → no coverage read at
+          #      all (a fabricated row could fabricate a live label); verified ledger
+          #      labels render without the qualifier
+          # = 611 — a subtotal. Superseded below — this is no longer the current count.
+          # + 3  tests/unit/test_hook_wiring.py — enrolled-but-unwired detection
+          #      (Session 084, fleet relay 2026-11-22): a project holding a
+          #      shipfile.yaml but carrying no ShipGate hook config is a real
+          #      `fail` (the gate has never been connected), not vacuous "nothing
+          #      to check"; the two shapes pinned (settings.json absent /
+          #      settings.json present without our entries) plus the never-
+          #      installed counter-case; is_vacuous redefined so a report
+          #      carrying a real fail can no longer be masked by the vacuous tier
+          # = 632 — a subtotal. Superseded below — this is no longer the current count.
+          # + 2  tests/unit/test_gate_orchestrator.py — D36 (Session 086,
+          #      operator-ruled): an unobservable recheck (timeout etc. ->
+          #      observed=False) over an earned verdict must append no verdict
+          #      row -- contradicted/verified -> unverified stays illegal; the
+          #      prior verdict is retained and the attempt recorded in the
+          #      gate_evaluation event. Pins both halves of the 185 field
+          #      gate_failure rows (contradicted and verified retentions).
+          # = 634 — a subtotal. Superseded below — this is no longer the current count.
+          # + 5  tests/unit/test_doctor.py — A2 interpreter-substitution lint
+          #      (Session 089, fleet work order 2026-11-29): doctor now warns
+          #      on a bare python/pytest command (naming the ShipGate interpreter
+          #      that would be substituted) and on a named interpreter path that
+          #      doesn't resolve against the project root; warnings are a
+          #      separate tier that never changes staleness/vacuity outcomes
+          # + 2  tests/unit/test_report.py — A4 retained-evidence surfacing
+          #      (Session 089): a verdict retained across unobservable rechecks
+          #      renders its earned-at date and age in report/status; empty when
+          #      every condition was freshly re-observed
+          # = 641 — a subtotal. Superseded below — this is no longer the current count.
+          # + 4  tests/unit/test_checkers.py — Session 095 interpreter-lint platform
+          #      examples: Windows/POSIX selection is pinned for win32, linux, and
+          #      darwin, plus the warning's use of the current platform's example
+          # = 645 — a subtotal. Superseded below — this is no longer the current count.
+          # + 22 tests/unit/test_checkers.py + test_shipfile.py — Session 099:
+          #      `tests_pass` JUnit evidence-file mode (`junit_report`/`max_age`/
+          #      `min_tests`: fresh green, stale, failures, errors, missing,
+          #      below-floor, malformed, empty, missing-knobs, bad durations,
+          #      command-never-executed, out-of-root path; schema accept/reject).
+          #      A per-condition `timeout_seconds` override was built in the same
+          #      WIP and REMOVED per founder ruling (ruling C stands: the shipfile
+          #      command is the knob; no per-condition timeout field, ever).
+          # = 667 — a subtotal. Superseded below — this is no longer the current count.
+          # + 4 tests/unit/test_hooks.py — Session 101: reconcile_abandoned_gates
+          #      cross-session false positive — closure windows and the gate_progress
+          #      diagnosis are now bounded/scoped by session_id (interleaved-session
+          #      repro, true-positive preserved, repeated deaths, progress isolation).
+          # = 671 — a subtotal. Superseded below — this is no longer the current count.
+          # + 1 tests/unit/test_hooks.py — Session 101 follow-up: _record_gate_failure's
+          #      gate_progress lookup is now session-scoped like reconcile's (a
+          #      concurrent session's progress can no longer be named as the condition
+          #      a crashed gate died inside).
+          # = 672 — the current count
+          MIN_TESTS: 672
+
+      - name: Tests
+        run: python -m pytest
+
+      # ---------------------------------------------------------------
+      # Latency covenant benchmark (task 3.6; report §5.5 item 4).
+      #
+      # Two failure modes this step must NOT produce, decided and stated here rather
+      # than discovered after a red run:
+      #
+      # 1. A vacuous benchmark (zero real samples, or a hook path that silently ran
+      #    without writing to the ledger) reporting a fast, meaningless p99 as a pass —
+      #    `benchmarks/latency_bench.py`'s own guard makes this a HARD failure
+      #    (`VacuousBenchmarkError`, exit 2). This step's exit code IS gated on that —
+      #    a broken harness must fail the build.
+      # 2. A flaky hard-fail on a shared, noisy CI runner when the measured p99 crosses
+      #    10ms by a small, non-repeatable margin — the exact case the flake-quarantine
+      #    rule exists for ("flaky checks degrade to advisory, never hard-block").
+      #    `latency_bench.py` itself exits 0 whenever it produced a REAL, non-vacuous
+      #    result, whether or not that result clears the target; the PASS/FAIL verdict
+      #    against 10ms is written to this run's job summary (`$GITHUB_STEP_SUMMARY`)
+      #    and to `benchmarks/RESULTS.md`/`benchmarks/results/latest.json` for a human
+      #    to read and act on, but does not by itself fail this CI job.
+      #
+      # 500 samples per measured path (baseline + PreToolUse + PostToolUse) — see
+      # `latency_bench.py`'s own docstring, "Sample count," for why fewer would not be a
+      # real p99 estimate.
+      - name: Latency benchmark (task 3.6)
+        run: python -m benchmarks.latency_bench --samples 500
+
+      # ---------------------------------------------------------------
+      # Core purity.
+      # Converts "the core has no Claude-Code-specific imports" from an
+      # intention into a hard rule — the guarantee that lets a new coding
+      # agent get its own adapter built quickly, without touching the core.
+      # ---------------------------------------------------------------
+      - name: Core purity contract
+        run: lint-imports
+
+      - name: Lint
+        run: ruff check .
+
+      # ---------------------------------------------------------------
+      # Dependency audit — "pinned + audited deps".
+      # Pinning alone (requirements.lock) says these exact versions were chosen
+      # deliberately; it says nothing about whether a chosen version has a KNOWN
+      # vulnerability disclosed after it was pinned. This closes that gap, continuously.
+      #
+      # pip-audit is installed into a REAL, SEPARATE venv, not this job's shared
+      # Python — deliberately NOT added to requirements.lock / pyproject.toml's own
+      # dependency list — every dependency addition is treated as a
+      # supply-chain decision, and pip-audit pulls in ~20 transitive packages of its
+      # own (an HTTP client, a CycloneDX SBOM library, etc.) that this project's actual
+      # shipped surface has no other reason to carry.
+      #
+      # This step used to install pip-audit into this job's own shared Python,
+      # commented as "scoped to this one CI step's own throwaway environment" — false:
+      # requirements.lock and requirements-audit.lock share 6 packages, and one of them
+      # (Pygments: 2.20.0 vs 2.21.0) disagreed, so the old single-environment install put
+      # the project venv itself one version off its own lock the moment this step ran —
+      # the exact single-package-drift failure the whole hash-pinning effort exists to
+      # prevent, reintroduced by the fix meant to close the last gap in it. `python -m venv
+      # "$RUNNER_TEMP/auditenv"` below is the actual fix — not aligning the one
+      # colliding pin, which would leave the other 5 shared packages free to diverge
+      # on the next version bump. A comment describing a control is a claim, and claims
+      # get verified — this comment was rewritten to describe what the YAML actually
+      # does, found by that same standard applied to this file.
+      #
+      # Hash-pinned in requirements-audit.lock, its own file: this step runs with
+      # GITHUB_TOKEN in scope, installing from an artifact nothing verified, and it is
+      # the one check whose whole job is to find a hidden problem — exactly where you'd
+      # want one hidden. requirements-audit.lock's own header explains why it's kept
+      # separate from requirements.lock rather than merged into it.
+      - name: Audit dependencies
+        run: |
+          python -m venv "$RUNNER_TEMP/auditenv"
+          "$RUNNER_TEMP/auditenv/bin/pip" install --require-hashes -r requirements-audit.lock
+          "$RUNNER_TEMP/auditenv/bin/pip-audit" -r requirements.lock
+
+  attest:
+    needs: test
+    if: github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      id-token: write
+      attestations: write
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
+
+      - uses: actions/setup-python@5fda3b95a4ea91299a34e894583c3862153e4b97  # v7.0.0
+        with:
+          python-version: "3.12"
+
+      - name: Build wheel
+        run: |
+          python -m pip install --upgrade pip
+          pip wheel . -w dist --no-deps
+
+      - name: Attest build provenance
+        uses: actions/attest-build-provenance@96b4a1ef7235a096b17240c259729fdd70c83d45  # v2
+        with:
+          subject-path: "dist/*.whl"
+
+      - name: Upload attested wheel
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02  # v4
+        with:
+          name: shipgate-wheel
+          path: dist/*.whl
+          if-no-files-found: error
