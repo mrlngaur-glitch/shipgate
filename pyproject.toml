@@ -4,7 +4,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "shipgate"
-version = "0.0.1.dev0"
+version = "0.1.0"
 description = "The independent completion gate for AI coding agents — the agent doesn't get to grade its own homework."
 readme = "README.md"
 requires-python = ">=3.12,<3.13"
