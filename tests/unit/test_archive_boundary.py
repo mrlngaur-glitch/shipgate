@@ -61,6 +61,8 @@ NEVER_PUBLISH_TOP_LEVEL = {
                       # documentation and not ours to publish. Ruled never-publish 2026-09-11,
                       # the same session the directory was first tracked; this closed-world
                       # check is what caught it unruled, exactly as designed
+    "fleet_tools",  # directory -- private fleet-health script and its notes; names
+                    # other projects and their defects
     "analyst_outbox",  # directory -- this analyst's own replies to other fleet/pilot
                        # projects, referencing the same private operational detail
                        # (their paths, their ledger contents) as analyst_inbox above.
@@ -134,6 +136,7 @@ PUBLISHED_TOP_LEVEL = {
 # never-publish documents (REPORT_REVIEW, analyst_briefs) actually lived.
 NEVER_PUBLISH_DOCS_CHILDREN = {
     "REPORT_REVIEW_2026-08-15.md",
+    "launch_essay_scaffold.md",  # founder's essay structure and launch-post skeletons
     "analyst_briefs",  # directory -- prefix-matched in the archive check below
     "launch_assets.md",  # internal founder-voice/launch-asset planning doc -- references
                           # README_STRUCTURE.md (itself never-publish) and internal process

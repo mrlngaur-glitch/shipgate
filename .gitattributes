@@ -69,6 +69,9 @@ docs/marketplace_submission_draft.md export-ignore
 docs/plugin_repo_plan.md export-ignore
 docs/p15_rehearsal_runbook.md export-ignore
 docs/private_public_map.md export-ignore
+docs/launch_essay_scaffold.md export-ignore
+# Private fleet-health tool and its notes: names other projects and their defects.
+fleet_tools/ export-ignore
 "v3 research on controlling ai for best output.txt" export-ignore
 "Devin_improvement suggestions_shipgate.md" export-ignore
 "Claude_improvement suggestions_shipgate.md" export-ignore

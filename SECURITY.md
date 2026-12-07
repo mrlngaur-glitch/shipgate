@@ -25,9 +25,9 @@ minimal reproduction is preferred and is usually sufficient to demonstrate the i
 
 ## Supported versions
 
-ShipGate is pre-1.0 (`0.0.1.dev0`). Until a 1.0 release, only the latest commit on `main`
-is supported — there is no backport policy yet. This section will be replaced with a
-version table at the first tagged release.
+ShipGate is pre-1.0. Releases are listed on the repository's
+[Releases page](https://github.com/mrlngaur-glitch/shipgate/releases). Until a 1.0 release, only
+the latest commit on `main` is supported — there is no backport policy yet.
 
 ## What's already enforced, and how to verify it yourself
 

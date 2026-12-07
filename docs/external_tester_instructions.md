@@ -151,6 +151,16 @@ Expected: `GATE: GREEN`, one `verified` claim, and at the bottom of the report
 
 **Stop the clock.** That moment is your time-to-verdict.
 
+**If you try it on a project of your own:** the test check gives up after 60 seconds
+by default. With a slower suite you will see `tests-pass: unverified` and
+`pytest did not finish within 60s`, the Stop hook answers `"decision": "block"`, and
+`shipgate status` shows `GATE: RED`. That is expected behaviour, not a broken install:
+ShipGate saw no result, so it will not call it a pass. For this test, use the demo
+project above. No setting lengthens the limit. For a slow suite, run the tests yourself
+with `--junitxml=report.xml`, then add `junit_report: report.xml`, `max_age: 1h` and
+`min_tests:` (a floor close to your real test count) to that condition in
+`shipfile.yaml`; the gate then checks the report instead of running the tests.
+
 ## What to report back
 
 Send us, in any format:
