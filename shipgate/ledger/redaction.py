@@ -257,6 +257,12 @@ def _redact_key(key: str) -> tuple[str, bool]:
     return _redact_string(key)
 
 
+def redact_text(text: str) -> str:
+    """`redact_json` for one free-text value, for callers that only need the result
+    (verdict reasons, claim text, command output quoted inside a reason)."""
+    return _redact_string(text)[0]
+
+
 def redact_json(value: Any) -> tuple[Any, bool]:
     """Recursively redact secret-shaped content from a JSON-like structure (nested
     dicts, lists, strings, and scalars). Returns `(redacted_value, found_any)` — the

@@ -154,6 +154,9 @@ class ProjectStats:
     gate_evaluations_green: int
     looks_synthetic: bool
     failure_reason_counts: list[VerdictReasonCount] = field(default_factory=list)
+    # D41: not-green attempts that refused to count an earlier pass. Those write no
+    # verdict row, so `failure_reason_counts` alone would not explain them.
+    gate_evaluations_pass_refused: int = 0
     # D5 (2026-11-10): supersession-marked rows, surfaced explicitly — the raw counts
     # above still include them (nothing is deleted), but verdict inputs
     # (`_gate_evaluations`) exclude them. Reported, never silently subtracted, so a
@@ -561,6 +564,25 @@ def _gate_evaluations(conn: sqlite3.Connection) -> tuple[int, int]:
     return total, green
 
 
+def _pass_refused_evaluations(conn: sqlite3.Connection) -> int:
+    """How many recorded, non-superseded gate evaluations refused an earlier pass (D41).
+    A count only: no payload text is returned or printed."""
+    superseded = _superseded_row_ids(conn, "events")
+    count = 0
+    for event_id, payload_text in conn.execute(
+        "SELECT event_id, raw_payload_redacted FROM events WHERE record_type = 'gate_evaluation' "
+        "AND raw_payload_redacted IS NOT NULL"
+    ):
+        if str(event_id) in superseded:
+            continue
+        try:
+            conditions = json.loads(payload_text).get("conditions", [])
+        except (TypeError, ValueError, AttributeError):
+            continue
+        count += any(c.get("kept_verdict_refused") is True for c in conditions)
+    return count
+
+
 def _hook_activity(conn: sqlite3.Connection) -> tuple[int, str | None]:
     """Count + newest timestamp over the record_types only a client-fired hook
     process can write (`HOOK_SOURCED_RECORD_TYPES` — see its own docstring for
@@ -796,6 +818,7 @@ def gather_one_ledger(
             tokens_input, tokens_output, tokens_cache_read = _token_totals(conn)
             first_activity, last_activity = _activity_window(conn)
             gate_total, gate_green = _gate_evaluations(conn)
+            pass_refused = _pass_refused_evaluations(conn)
             failure_reasons = _failure_reason_counts(conn)
             superseded_events = len(_superseded_row_ids(conn, "events"))
             superseded_sessions = len(_superseded_row_ids(conn, "sessions"))
@@ -824,6 +847,7 @@ def gather_one_ledger(
         gate_evaluations_green=gate_green,
         looks_synthetic=_looks_synthetic(session_count, first_activity, last_activity),
         failure_reason_counts=failure_reasons,
+        gate_evaluations_pass_refused=pass_refused,
         superseded_events=superseded_events,
         superseded_sessions=superseded_sessions,
         hook_event_count=hook_event_count,

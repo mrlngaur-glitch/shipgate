@@ -450,6 +450,32 @@ def test_redaction_basic_auth_credentials_in_git_remote_url_never_reach_disk(wri
     assert "host/repo.git" in stored  # readable except for the credential
 
 
+def test_redaction_covers_claim_verdict_and_supersession_text(writer):
+    """D42: the writer is the last line of defence for every free-text column, whoever
+    calls it, including the public `insert_supersession`."""
+    key = "AKIA" + "IOSFODNN7EXAMPLE"
+    writer.insert_session(session_id="s1", project_slug="proj", source_dir="proj/s1")
+    writer.insert_claim(
+        claim_id="c1", session_id="s1", text=f"claim naming {key}",
+        source="shipfile_condition", created_at="2026-08-15T00:00:00Z",
+    )
+    writer.insert_verdict(
+        claim_id="c1", verdict=Verdict.UNVERIFIED, reason=f"first {key}", created_at="2026-08-15T00:01:00Z"
+    )
+    writer.insert_verdict(
+        claim_id="c1", verdict=Verdict.CONTRADICTED, reason=f"second {key}", created_at="2026-08-15T00:02:00Z"
+    )
+    writer.insert_supersession(
+        target_table="claims", superseded_row_id="c0", superseding_row_id="c1",
+        reason=f"direct correction {key}", created_at="2026-08-15T00:03:00Z",
+    )
+    for table in ("claims", "verdicts", "supersessions"):
+        rows = writer.connection.execute(f"SELECT * FROM {table}").fetchall()
+        assert rows and key not in str(rows), table
+        assert "[REDACTED]" in str(rows), table
+    writer.verify_chains()  # hashed over the redacted text
+
+
 # --- decision 4: source_dir relative to one configurable corpus root ---------------
 
 

@@ -142,13 +142,20 @@ since they're load-bearing for how this module works:**
    when the recheck couldn't observe AND the refused transition would be illegal, no
    `verdicts` row is appended — the prior verdict is retained, it IS this attempt's
    outcome for the green/red decision (a retained CONTRADICTED still blocks; a
-   retained VERIFIED still releases — un-blocking an earned green on a timeout would
-   itself be a false red), and the attempt is recorded in this attempt's
+   retained VERIFIED releases **only when the re-check timed out** — un-blocking an
+   earned green on a timeout would itself be a false red), and the attempt is recorded in this attempt's
    `gate_evaluation` event (`verdict_retained`, `verdict_row_written`, `raw_verdict`,
    `observed`) with honest wording, not as an illegal-transition crash. Deliberately
    scoped to `observed=False`: an illegal transition attempted on a verdict the
    checker actually DID observe still raises — that combination is a genuine taxonomy
    violation, not an evidence gap, and loud is correct for it.
+
+   **Narrowed by D41 (founder-ruled 2026-12-08).** As first built, ANY unobservable
+   re-check kept a pass, so deleting every test after one green run left the gate
+   green. Now, for a retained VERIFIED, only `CheckResult.timed_out` keeps it; any
+   other `observed=False` makes this attempt not green (still no verdict row), and a
+   pass refused once stays refused through later time-outs until a check observes
+   something again.
 
    **The retention asymmetry, named (A4, fleet field report 2026-11-29 — reported as a
    design-level field finding, not a bug):** this rule correctly prevents *false-red*,
@@ -197,10 +204,11 @@ import hashlib
 import json
 import time
 from collections.abc import Callable
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from pathlib import Path
 from typing import Any
 
+from shipgate.ledger.redaction import redact_text
 from shipgate.ledger.writer import LedgerWriter
 from shipgate.shipfile import Shipfile
 from shipgate.verdicts import EvidenceTier, Verdict, is_legal_transition
@@ -556,6 +564,24 @@ def _classify_with_flake_detection(
     return raw_result.verdict, raw_result.evidence_tier, raw_result.reason, False
 
 
+def _pass_already_refused(writer: LedgerWriter, session_id: str, condition_id: str) -> bool:
+    """True if this condition's most recent dispatched attempt in this session refused to
+    count an earlier pass (design decision 8, D41). Stays true through later time-outs,
+    until a check observes something again. Condition ids are compared in their stored
+    (redacted) form."""
+    rows = writer.connection.execute(
+        "SELECT raw_payload_redacted FROM events WHERE session_id = ? AND record_type = 'gate_evaluation' "
+        "ORDER BY event_id DESC",
+        (session_id,),
+    ).fetchall()
+    stored_id = redact_text(condition_id)
+    for (payload,) in rows:
+        for entry in json.loads(payload).get("conditions", []) if payload else []:
+            if entry.get("id") == stored_id and entry.get("dispatchable"):
+                return entry.get("kept_verdict_refused") is True
+    return False
+
+
 def _safe_dispatch(condition: dict[str, Any], fn: Callable[..., CheckResult], *args: Any) -> CheckResult:
     """Calls a checker function (`fn(*args)`, expected to return a `CheckResult`) and
     converts ANY exception it raises into an honest, blocking `CheckResult` instead of
@@ -701,6 +727,11 @@ def evaluate_gate(
                 on_condition_start(condition["id"], condition_index, total_conditions)
             raw_result = _safe_dispatch(condition, run_checker, condition, project_root, timeout)
 
+        # D42: redacted where the result enters the gate, so the block message, the
+        # release message and every composed reason below only ever see masked text.
+        # `LedgerWriter` redacts again as the last line of defence.
+        raw_result = replace(raw_result, reason=redact_text(raw_result.reason))
+
         claim_id = f"{session_id}:{condition['id']}"
         _ensure_claim(writer, claim_id=claim_id, session_id=session_id, condition=condition, now=now)
 
@@ -711,12 +742,31 @@ def evaluate_gate(
         )
         write_row = _should_write_new_verdict_row(current_class, effective_verdict)
         verdict_retained = False
-        if (
+        kept_verdict_refused = False
+        unobserved_recheck = (
             write_row
             and not raw_result.observed
             and current_class is not None
             and not is_legal_transition(current_class, effective_verdict)
+        )
+        if unobserved_recheck and current_class is Verdict.VERIFIED and (
+            not raw_result.timed_out or _pass_already_refused(writer, session_id, condition["id"])
         ):
+            # D41 (founder-ruled 2026-12-08): an earlier pass counts only when the
+            # re-check ran out of time. No row is written (the transition stays illegal
+            # and history is untouched); this attempt keeps its own non-green result.
+            effective_tier = None
+            why = (
+                "this re-check ran out of time, and the earlier pass was already refused "
+                "by a re-check that saw nothing; only a new pass restores it"
+                if raw_result.timed_out
+                else "this re-check saw nothing, so the earlier pass in this session no longer "
+                "counts (only a re-check that runs out of time keeps a pass)"
+            )
+            effective_reason = f"not green: {why}. {raw_result.reason}"
+            write_row = False
+            kept_verdict_refused = True
+        elif unobserved_recheck:
             # Design decision 8 (D36, operator-ruled): the checker observed nothing,
             # and the frozen transition table refuses to let that soften the claim's
             # earned verdict -- `CONTRADICTED`/`VERIFIED` -> `UNVERIFIED`(VACUOUS) is
@@ -746,7 +796,10 @@ def evaluate_gate(
                 created_at=now,
             )
 
-        effective_result = CheckResult(condition["id"], effective_verdict, effective_tier, effective_reason, raw_result.observed)
+        effective_result = CheckResult(
+            condition["id"], effective_verdict, effective_tier, effective_reason,
+            raw_result.observed, raw_result.timed_out,
+        )
         outcomes.append(
             ConditionOutcome(
                 condition["id"], dispatchable=True, check_result=effective_result,
@@ -767,6 +820,8 @@ def evaluate_gate(
                 "observed": raw_result.observed,
                 "verdict_row_written": write_row,
                 "verdict_retained": verdict_retained,
+                "timed_out": raw_result.timed_out,
+                "kept_verdict_refused": kept_verdict_refused,
             }
         )
 

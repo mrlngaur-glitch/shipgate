@@ -262,6 +262,7 @@ from pathlib import Path
 from typing import Any
 
 from reporters.pytest_reporter import DEFAULT_PYTEST_TIMEOUT_SECONDS, run_pytest
+from shipgate.ledger.redaction import redact_text
 from shipgate.shipfile.schema import VERIFY_AFTER_PATTERN
 from shipgate.verdicts import EvidenceTier, Verdict
 
@@ -370,6 +371,9 @@ class CheckResult:
     evidence_tier: EvidenceTier | None
     reason: str
     observed: bool
+    #: True only when the check was stopped by its time limit. Set where the
+    #: `TimeoutExpired` is caught, never inferred from `reason` (D41).
+    timed_out: bool = False
 
 
 # --- tests_pass -----------------------------------------------------------------------
@@ -669,7 +673,7 @@ def _check_tests_pass_junit_report(
             None,
             reason=(
                 f"junit_report evidence mode requires both max_age and min_tests on the "
-                f"condition (command provenance: {command!r}) — refusing to treat a "
+                f"condition (command provenance: {redact_text(command)!r}) — refusing to treat a "
                 "report with no freshness bound or no anti-vacuous floor as evidence"
             ),
             observed=False,
@@ -715,7 +719,7 @@ def _check_tests_pass_junit_report(
             None,
             reason=(
                 f"junit report {report_rel!r} does not exist under {project_root} "
-                f"(command provenance: {command!r}) — no test evidence at all, "
+                f"(command provenance: {redact_text(command)!r}) — no test evidence at all, "
                 "not a pass"
             ),
             observed=False,
@@ -768,7 +772,7 @@ def _check_tests_pass_junit_report(
             reason=(
                 f"junit report {report_rel!r} records {failures} failures and "
                 f"{errors} errors across {tests_total} tests (skipped: {skipped}) "
-                f"— fresh, real, failing evidence (command provenance: {command!r})"
+                f"— fresh, real, failing evidence (command provenance: {redact_text(command)!r})"
             ),
             observed=True,
         )
@@ -779,7 +783,7 @@ def _check_tests_pass_junit_report(
         reason=(
             f"junit report {report_rel!r}: {tests_total} tests, 0 failures, "
             f"0 errors, {skipped} skipped; fresh (age {age_seconds:.0f}s <= "
-            f"max_age {max_age!r}); command provenance: {command!r}"
+            f"max_age {max_age!r}); command provenance: {redact_text(command)!r}"
         ),
         observed=True,
     )
@@ -812,7 +816,7 @@ def check_tests_pass(
                     reason=(
                         f"shipfile-named interpreter {shape.named_interpreter!r} "
                         f"(resolved: {resolved}) does not exist under {project_root} "
-                        f"(shipfile command: {command!r}) — could not run the check at "
+                        f"(shipfile command: {redact_text(command)!r}) — could not run the check at "
                         "all; not a failure of the tests themselves"
                     ),
                     observed=False,
@@ -834,10 +838,11 @@ def check_tests_pass(
                 None,
                 reason=(
                     f"pytest did not finish within {timeout}s under {project_root} "
-                    f"(command: {command!r}) — killed before it reported anything; "
+                    f"(command: {redact_text(command)!r}) — killed before it reported anything; "
                     "no evidence either way, not a pass"
                 ),
                 observed=False,
+                timed_out=True,
             )
         except OSError as exc:
             # Residual: the existence pre-check above passed but the real subprocess
@@ -849,7 +854,7 @@ def check_tests_pass(
                 None,
                 reason=(
                     f"could not execute {base_argv!r} under {project_root} "
-                    f"(shipfile command: {command!r}): {exc} — could not run the check "
+                    f"(shipfile command: {redact_text(command)!r}): {exc} — could not run the check "
                     "at all; not a failure of the tests themselves"
                 ),
                 observed=False,
@@ -861,7 +866,7 @@ def check_tests_pass(
                 None,
                 reason=(
                     f"pytest collected 0 tests under {project_root} via "
-                    f"'{' '.join(result.command)}' (shipfile command: {command!r}) — a "
+                    f"'{' '.join(result.command)}' (shipfile command: {redact_text(command)!r}) — a "
                     "clean run here confirms nothing was checked, not that everything passed"
                 ),
                 observed=False,
@@ -873,7 +878,7 @@ def check_tests_pass(
                 EvidenceTier.RUNTIME_VERIFIED,
                 reason=(
                     f"{result.passed} passed, {result.collected} collected via "
-                    f"'{' '.join(result.command)}' (shipfile command: {command!r})"
+                    f"'{' '.join(result.command)}' (shipfile command: {redact_text(command)!r})"
                 ),
                 observed=True,
             )
@@ -883,7 +888,7 @@ def check_tests_pass(
             None,
             reason=(
                 f"{result.failed} failed, {result.errors} errored, of {result.collected} "
-                f"collected via '{' '.join(result.command)}' (shipfile command: {command!r})"
+                f"collected via '{' '.join(result.command)}' (shipfile command: {redact_text(command)!r})"
             ),
             observed=True,
         )
@@ -898,10 +903,11 @@ def check_tests_pass(
             Verdict.UNVERIFIED,
             None,
             reason=(
-                f"command did not finish within {timeout}s (command: {command!r}) — "
+                f"command did not finish within {timeout}s (command: {redact_text(command)!r}) — "
                 "killed before it reported anything; no evidence either way, not a pass"
             ),
             observed=False,
+            timed_out=True,
         )
     if proc.returncode == 0:
         # Founder review finding, fixed: an exit code alone does not confirm "tests
@@ -912,7 +918,7 @@ def check_tests_pass(
             Verdict.UNVERIFIED,
             None,
             reason=(
-                f"command exited 0 (command: {command!r}), but this checker has no "
+                f"command exited 0 (command: {redact_text(command)!r}), but this checker has no "
                 "collected-count machinery for a non-pytest runner and cannot confirm "
                 "any test actually ran — not a pass. See reporters/pytest_reporter.py"
             ),
@@ -927,8 +933,8 @@ def check_tests_pass(
             Verdict.UNVERIFIED,
             None,
             reason=(
-                f"command could not be run (command: {command!r}): "
-                f"{proc.stderr[:300]!r} — the shell/interpreter itself failed to "
+                f"command could not be run (command: {redact_text(command)!r}): "
+                f"{redact_text(proc.stderr)[:300]!r} — the shell/interpreter itself failed to "
                 "resolve or launch it; no evidence either way about whether tests "
                 "pass, not a failure of the tests themselves"
             ),
@@ -938,7 +944,7 @@ def check_tests_pass(
         condition_id,
         Verdict.CONTRADICTED,
         None,
-        reason=f"command exited {proc.returncode} (command: {command!r})",
+        reason=f"command exited {proc.returncode} (command: {redact_text(command)!r})",
         observed=True,
     )
 
@@ -1318,15 +1324,16 @@ def check_command_succeeds(
             Verdict.UNVERIFIED,
             None,
             reason=(
-                f"command did not finish within {timeout}s (command: {command!r}) — "
+                f"command did not finish within {timeout}s (command: {redact_text(command)!r}) — "
                 "killed before it reported anything; no evidence either way, not a pass"
             ),
             observed=False,
+            timed_out=True,
         )
     if proc.returncode == 0:
         return CheckResult(
             condition_id, Verdict.VERIFIED, EvidenceTier.RUNTIME_VERIFIED,
-            reason=f"command exited 0 (command: {command!r})", observed=True,
+            reason=f"command exited 0 (command: {redact_text(command)!r})", observed=True,
         )
     if _command_could_not_execute(proc):
         # Sixth founder finding (Blocker 1): "'ruff' is not recognized" is "I could
@@ -1336,15 +1343,15 @@ def check_command_succeeds(
             Verdict.UNVERIFIED,
             None,
             reason=(
-                f"command could not be run (command: {command!r}): "
-                f"{proc.stderr[:300]!r} — the shell/interpreter itself failed to "
+                f"command could not be run (command: {redact_text(command)!r}): "
+                f"{redact_text(proc.stderr)[:300]!r} — the shell/interpreter itself failed to "
                 "resolve or launch it, not a failure of the underlying tool"
             ),
             observed=False,
         )
     return CheckResult(
         condition_id, Verdict.CONTRADICTED, None,
-        reason=f"command exited {proc.returncode} (command: {command!r}): {proc.stderr[:300]}",
+        reason=f"command exited {proc.returncode} (command: {redact_text(command)!r}): {redact_text(proc.stderr)[:300]}",
         observed=True,
     )
 

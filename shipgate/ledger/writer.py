@@ -45,7 +45,7 @@ from shipgate.verdicts import (
 from .hashing import compute_row_hash
 from .integrity import verify_all_chains
 from .paths import DEFAULT_CORPUS_ROOT
-from .redaction import redact_json
+from .redaction import redact_json, redact_text
 from .schema import init_schema
 
 _EVENT_COLUMNS = [
@@ -334,7 +334,7 @@ class LedgerWriter:
             "source_event_id": source_event_id,
             "source": source,
             "shipfile_condition_ref": shipfile_condition_ref,
-            "text": text,
+            "text": redact_text(text),
             "created_at": created_at,
         }
         with self._chained_write():
@@ -396,6 +396,8 @@ class LedgerWriter:
         class as the events-chain fork this module now prevents).
         """
         validate_verdict_shape(verdict, evidence_tier, record_id=f"claim={claim_id}")
+        # D42: redacted before it is hashed, stored, or copied into `supersessions`.
+        reason = redact_text(reason)
 
         with self._chained_write():
             current = self.current_verdict(claim_id)
@@ -446,7 +448,7 @@ class LedgerWriter:
         cur = self._conn.execute(
             "INSERT INTO supersessions (target_table, superseded_row_id, superseding_row_id, "
             "reason, created_at) VALUES (?,?,?,?,?)",
-            (target_table, str(superseded_row_id), str(superseding_row_id), reason, created_at),
+            (target_table, str(superseded_row_id), str(superseding_row_id), redact_text(reason), created_at),
         )
         return cur.lastrowid
 

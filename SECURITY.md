@@ -31,16 +31,17 @@ the latest commit on `main` is supported — there is no backport policy yet.
 
 ## Known issues (2026-12-08)
 
-These apply to release `v0.1.0` and to the code on `main` today. The
-[README](README.md#known-issues-2026-12-08) describes each one in full.
+Issues 1 and 2 are fixed in `v0.1.1`. Issues 3, 4 and 5 apply to `v0.1.0`, to `v0.1.1` and to
+the code on `main`. The [README](README.md#known-issues-2026-12-08) describes each one in full.
 
-1. After a pass, a later re-check in the same session that observes nothing (for example, all
-   tests deleted) still counts as a pass. Being fixed.
-2. A secret in a failing command check's error output, or typed into a check's command line, is
-   stored unmasked in `.shipgate/ledger.db` and shown by the block message, `shipgate report` and
-   `shipgate analyze`. Being fixed.
+1. Fixed in `v0.1.1` (2026-12-08): after a pass, a later re-check that observed nothing (for
+   example, all tests deleted) still counted as a pass.
+2. Fixed in `v0.1.1` (2026-12-08): a secret in a check's error output or command line was stored
+   unmasked. Ledgers written by `v0.1.0` may still hold such rows.
 3. `shipgate init` does not git-ignore `.shipgate/`. Add it to your `.gitignore` yourself.
 4. By design, after a pass, a re-check that runs out of time keeps the earlier pass.
+5. A check whose program cannot start can be reported as `contradicted` (failed) although it never
+   ran.
 
 ## What's already enforced, and how to verify it yourself
 
@@ -119,12 +120,18 @@ walks every module under `shipgate/hooks/` and fails the build if any of them im
 (`test_hooks_cannot_open_a_socket_at_runtime`) proves the same thing behaviorally, not
 just by import.
 
-**Secrets never reach the ledger, in a value or in a key — with one exception today
-(2026-12-08).** The reason text of a check result is **not** redacted: a secret in a failing
-command check's error output, or typed into a check's command line, is stored unmasked in the
-`verdicts` and `supersessions` tables and shown by the Stop hook's block message,
-`shipgate report` and `shipgate analyze`. Do not share or commit the ledger. This is being fixed.
-Every tool-call record a hook writes does
+**Secrets are redacted before they reach the ledger, in a value or in a key.** Check-result
+reasons were the exception in `v0.1.0`, and three points apply:
+
+- Fixed in `v0.1.1` (2026-12-08): check-result reasons, claim text and the gate's messages are
+  redacted before they are written or shown.
+- Ledgers written by `v0.1.0` may still hold unredacted check reasons (the ledger is append-only,
+  so they are not rewritten), and `shipgate report` and `shipgate analyze` print those rows as
+  stored.
+- Do not share or commit such a ledger.
+
+Redaction recognises known secret shapes and secret-named fields; it cannot recognise every
+secret. Every tool-call record a hook writes does
 pass through `shipgate/ledger/redaction.py` before it is hashed or stored — vendor
 API-key shapes, PEM private keys, basic-auth URLs, secret-*named* fields regardless of
 their value's shape, and — since a Phase 0 spike leaked transcript content this exact

@@ -71,11 +71,12 @@ from __future__ import annotations
 
 import json
 import sqlite3
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from datetime import UTC, datetime
 from pathlib import Path
 
 from shipgate.ledger.integrity import ChainForkedError, ChainTamperedError, verify_all_chains
+from shipgate.ledger.redaction import redact_text
 from shipgate.ledger.writer import LedgerWriter
 from shipgate.verdicts import Verdict
 
@@ -491,14 +492,33 @@ def find_green_inconsistency(data: ShipReportData) -> ClaimRow | None:
     return next((c for c in data.claims if c.verdict in _INCOMPATIBLE_WITH_GREEN), None)
 
 
+def _without_refused_passes(claims: list[ClaimRow], evaluation: dict | None) -> list[ClaimRow]:
+    """D41: where the latest evaluation refused to count an earlier pass, the claim row
+    shows that attempt's own result, not the older `verified` row still on record."""
+    refused = {
+        c["id"]: c for c in (evaluation or {}).get("conditions", []) if c.get("kept_verdict_refused") is True
+    }
+    shown: list[ClaimRow] = []
+    for claim in claims:
+        attempt = refused.get(redact_text(claim.condition_ref or ""))
+        if attempt is not None:
+            claim = replace(
+                claim, verdict=attempt["verdict"], evidence_tier=None,
+                reason=attempt["reason"], verdict_created_at=None,
+            )
+        shown.append(claim)
+    return shown
+
+
 def gather_report_data(project_dir: Path, writer: LedgerWriter, session_id: str) -> ShipReportData:
     conn = writer.connection
     tokens_input, tokens_output, tokens_cache_read = _token_totals(conn, session_id)
+    evaluation = _latest_gate_evaluation(conn, session_id)
     return ShipReportData(
         project_dir=project_dir,
         session_id=session_id,
-        claims=_claims_for_session(conn, session_id),
-        latest_gate_evaluation=_latest_gate_evaluation(conn, session_id),
+        claims=_without_refused_passes(_claims_for_session(conn, session_id), evaluation),
+        latest_gate_evaluation=evaluation,
         gate_unavailable=read_gate_unavailable_marker(project_dir),
         blast_radius_count=_blast_radius_count(conn, session_id),
         tokens_input=tokens_input,

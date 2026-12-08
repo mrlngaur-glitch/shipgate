@@ -406,6 +406,14 @@ def _project_section(project: ProjectStats, console: Console) -> None:
             style=gate_style,
         )
     )
+    if project.gate_evaluations_pass_refused:
+        console.print(
+            Text(
+                f"Of those not green, in {project.gate_evaluations_pass_refused} an earlier pass was refused: "
+                "the re-check saw nothing (or followed one that did).",
+                style="bold red",
+            )
+        )
     if project.failure_reason_counts:
         console.print(_reasons_table("Most common failure reasons", project.failure_reason_counts))
 

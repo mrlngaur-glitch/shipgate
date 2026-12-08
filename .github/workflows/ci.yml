@@ -492,8 +492,13 @@ jobs:
           #      gate_progress lookup is now session-scoped like reconcile's (a
           #      concurrent session's progress can no longer be named as the condition
           #      a crashed gate died inside).
-          # = 672 — the current count
-          MIN_TESTS: 672
+          # = 672 — a subtotal. Superseded below — this is no longer the current count.
+          # + 6 tests/integration/test_gate_secrets_e2e.py and + 1 tests/unit/test_ledger.py —
+          #      D42: check-result reasons are redacted before disk and screen.
+          # + 12 tests/integration/test_gate_kept_pass_e2e.py — D41: an earlier pass is kept
+          #      only when the re-check timed out.
+          # = 691 — the current count
+          MIN_TESTS: 691
 
       - name: Tests
         run: python -m pytest
