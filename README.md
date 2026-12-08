@@ -13,7 +13,7 @@ code actually runs, not just exists on disk.
 > [Releases page](https://github.com/mrlngaur-glitch/shipgate/releases).
 >
 > **What exists:** the gate, the append-only ledger, the hooks that write to it, and the CLI
-> (`init` / `status` / `report` / `doctor` / `declare-task-class` / `analyze`), tested (691 tests, Windows, local, this commit).
+> (`init` / `status` / `report` / `doctor` / `declare-task-class` / `analyze`), tested (697 tests, Windows, local, this commit).
 > This repository also gates itself, record-only: results are recorded and never block (evidence
 > table below, row 9).
 >
@@ -43,7 +43,9 @@ Issues 1 and 2 are fixed in `v0.1.1` (2026-12-08). Issues 3, 4 and 5 apply to `v
 2. **Fixed in `v0.1.1` (2026-12-08): a secret in a check's output was stored unmasked.** The
    reason text of a check result, claim text and the gate's messages are now masked before they are
    written or shown. Masking recognises known secret shapes; a secret that matches none of them is
-   not caught. **Ledgers written by `v0.1.0` are not rewritten:** they may still hold unmasked
+   not caught. Masking can also hide ordinary text that looks like a secret, such as a long folder
+   path or check name with a number in it; on Linux the Python path in a message can show partly as
+   `[REDACTED]`. **Ledgers written by `v0.1.0` are not rewritten:** they may still hold unmasked
    check reasons (in the `verdicts` and `supersessions` tables), and `shipgate report` and
    `shipgate analyze` print those rows as stored. Do not share or commit such a ledger, read report
    output before you paste it anywhere, and replace any secret it holds.
@@ -144,7 +146,7 @@ ruff check .
 
 **Real output, export-set run (2026-12-08), run on Windows inside the
 fresh `git archive`-derived tree — the same files a stranger would clone — with that tree's
-own fresh virtualenv, after the suite grew to 691 tests.** This is the export-set suite run,
+own fresh virtualenv, after the suite grew to 697 tests.** This is the export-set suite run,
 not a working-tree run; fresh export evidence is re-measured before every release.
 
 **Historical clone-verification note, kept because it explains why freshness matters: the first
@@ -163,16 +165,16 @@ either way; nothing in the production code changed. Fixed in `c78b6f0`. The past
 ```
 $ .venv\Scripts\python.exe -m pytest -q
 ........................................................................ [ 10%]
-........................................................................ [ 21%]
-........................................................................ [ 32%]
-........................................................................ [ 42%]
-........................................................................ [ 53%]
-........................................................................ [ 64%]
-........................................................................ [ 75%]
-........................................................................ [ 85%]
-........................................................................ [ 96%]
-........................                                                 [100%]
-691 passed in 200.77s (0:03:20)
+........................................................................ [ 20%]
+........................................................................ [ 30%]
+........................................................................ [ 41%]
+........................................................................ [ 51%]
+........................................................................ [ 61%]
+........................................................................ [ 72%]
+........................................................................ [ 82%]
+........................................................................ [ 92%]
+.................................................                        [100%]
+697 passed in 220.63s (0:03:40)
 
 $ .venv\Scripts\lint-imports.exe
 
@@ -180,7 +182,7 @@ $ .venv\Scripts\lint-imports.exe
 Contracts
 ---------
 
-Analyzed 45 files, 74 dependencies.
+Analyzed 46 files, 76 dependencies.
 -----------------------------------
 
 Core is harness-agnostic (no Claude Code imports in 
@@ -191,7 +193,8 @@ Contracts: 1 kept, 0 broken.
 
 (`lint-imports` prints an ASCII-art banner some runs and not others — the same pinned 2.13
 build, observed both ways across sessions; this paste leaves the banner out. The dependency count rose from
-71 to 74 with the redaction imports added 2026-12-08.)
+71 to 76, and the file count from 45 to 46, with the redaction and check-key imports added
+2026-12-08.)
 
 ## See it work
 
@@ -315,7 +318,7 @@ each command by hand and see what it does.
 |---|---|---|---|
 | 1 | The Windows install (three `pip` commands above) works end-to-end | `runtime-verified` | Run in a genuinely fresh venv this session; `pytest`/`lint-imports` output pasted above, unedited |
 | 2 | The macOS/Linux install works the same way — narrowly true for the three `pip` lines only, not for `git clone` / `python3.12 -m venv .venv` / `source .venv/bin/activate` | `runtime-verified` (Linux, the three `pip` lines) / not run anywhere (Linux, the other two lines) / `disk-verified` (macOS, the whole block) | CI's first real run ([run 32182623079](https://github.com/mrlngaur-glitch/shipgate/actions/runs/32182623079)) runs `actions/checkout` (not `git clone`) and `actions/setup-python` (not `python3.12 -m venv .venv`, and no `source activate`), then this block's three `pip` commands — so only those three are CI-verified on Linux. Fair to this project's own other work: `ci.yml:158`'s audit step does run `python -m venv "$RUNNER_TEMP/auditenv"` on this same Ubuntu runner, so the `venv` *module* is demonstrably not broken on CI's Python; what's untested is the `python3.12` binary name on a stock Ubuntu (`ensurepip` ships separately as the `python3.12-venv` package there — a real, plausible failure, not a pedantic one) and the activation line. macOS: nothing in this block has run anywhere |
-| 3 | Tests pass — **691, Windows, local, this commit**; the same suite also runs on Linux in CI | `runtime-verified` (Windows, local) | Re-run it yourself: `python -m pytest`. On Linux, `.github/workflows/ci.yml` runs the suite on pushes to `main`, on pull requests and nightly, and fails if it collects fewer tests than its stated minimum; one test is Windows-only and is skipped there. For the Linux result of the commit you are using, read that commit's run in the Actions tab |
+| 3 | Tests pass — **697, Windows, local, this commit**; the same suite also runs on Linux in CI | `runtime-verified` (Windows, local) | Re-run it yourself: `python -m pytest`. On Linux, `.github/workflows/ci.yml` runs the suite on pushes to `main`, on pull requests and nightly, and fails if it collects fewer tests than its stated minimum; one test is Windows-only and is skipped there. For the Linux result of the commit you are using, read that commit's run in the Actions tab |
 | 4 | `shipgate init` writes `shipfile.yaml` / `CLAUDE.md` / `.claude/settings.json`, never overwrites | `runtime-verified` | Real run, this session, pasted above; the never-overwrite behavior is separately tested (`tests/`) |
 | 5 | The hooks write real ledger rows via the same entrypoints supported agent hosts invoke | `runtime-verified` | Real subprocess run of all three hook modules this session, JSON on stdin, feeding the `status`/`report` output above |
 | 6 | `shipgate report` renders a verdict per claim, a blast-radius line, a token line, and a self-verifying ledger receipt | `runtime-verified` | Pasted above, unedited, this session |
@@ -400,7 +403,7 @@ reasons are redacted too since `v0.1.1`; ledgers written by `v0.1.0` may hold un
 | Path | What it is |
 |---|---|
 | `shipgate/` | The core package — ledger, gate, verdict taxonomy, checkers, hooks, CLI |
-| `tests/` | 691 tests (unit + integration) — the real evidence behind every `runtime-verified` row above. 691 pass / 0 skipped locally on Windows, this commit; on Linux, CI skips the one Windows-only `icacls` test (results in the Actions tab) |
+| `tests/` | 697 tests (unit + integration) — the real evidence behind every `runtime-verified` row above. 697 pass / 0 skipped locally on Windows, this commit; on Linux, CI skips the one Windows-only `icacls` test (results in the Actions tab) |
 | `reporters/` | Per-test-runner reporters (`pytest` today; the vacuous-pass detection `tests_pass` relies on) |
 | `docs/verdicts_explainer.md` | The 7-class verdict taxonomy, plain-language, frozen since Gate A |
 | `docs/shipfile_worked_example.yaml` (+ `.md`) | A fuller worked `shipfile.yaml` than `shipgate init` generates |

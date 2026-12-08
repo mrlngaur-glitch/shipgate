@@ -16,7 +16,8 @@ lists-of-dicts — plus regression guards that this product's own vocabulary
 (`tokens_input`, `session_id`, …) doesn't get swept up as collateral damage.
 """
 
-from shipgate.ledger.redaction import REDACTED_MARKER, redact_json
+from shipgate.ledger.condition_key import condition_digest, entries_for_condition
+from shipgate.ledger.redaction import REDACTED_MARKER, redact_json, redact_text
 
 # --- values -------------------------------------------------------------------
 
@@ -438,3 +439,36 @@ def test_secret_shaped_value_under_an_innocuous_key_name_is_still_caught_by_shap
     redacted, found = redact_json({"notes": secret})
     assert found is True
     assert secret not in redacted["notes"]
+
+
+def test_the_linux_ci_interpreter_path_is_masked_the_way_ci_saw_it():
+    # Public CI run 48059029287: the generic rule takes "/opt/hostedtoolcache/Python/3"
+    # for a token. Pinned here so it is visible on every OS, not only on a Linux runner.
+    path = "/opt/hostedtoolcache/Python/3.12.16/x64/bin/python"
+    reason = f"""(shipfile command: '"{path}" -m pytest -q')"""
+
+    assert redact_text(reason) == """(shipfile command: '"[REDACTED].12.16/x64/bin/python" -m pytest -q')"""
+
+
+def test_look_alike_check_names_get_different_stored_keys():
+    first, second = "unit_tests_for_billing_v1", "unit_tests_for_billing_v2"
+    assert redact_text(first) == redact_text(second) == "[REDACTED]", "vacuous: the names do not merge"
+
+    stored, _ = redact_json({"id": first, "id_digest": condition_digest(first)})
+
+    assert stored["id_digest"] == condition_digest(first) != condition_digest(second)
+
+
+def test_entries_written_before_the_digest_are_matched_by_masked_id():
+    asked = "unit_tests_for_billing_v2"
+    old = [
+        {"id": "[REDACTED]", "kept_verdict_refused": False},
+        {"id": "[REDACTED]", "kept_verdict_refused": True},
+        {"id": "lint", "kept_verdict_refused": True},
+    ]
+
+    assert entries_for_condition(old, asked) == old[:2]  # both, so a caller can be cautious
+    exact = {"id": "[REDACTED]", "id_digest": condition_digest(asked)}
+    other = {"id": "[REDACTED]", "id_digest": condition_digest("unit_tests_for_billing_v1")}
+    assert entries_for_condition([other, exact], asked) == [exact]
+    assert entries_for_condition([other], asked) == []

@@ -75,8 +75,8 @@ from dataclasses import dataclass, replace
 from datetime import UTC, datetime
 from pathlib import Path
 
+from shipgate.ledger.condition_key import condition_digest, entries_for_condition
 from shipgate.ledger.integrity import ChainForkedError, ChainTamperedError, verify_all_chains
-from shipgate.ledger.redaction import redact_text
 from shipgate.ledger.writer import LedgerWriter
 from shipgate.verdicts import Verdict
 
@@ -451,13 +451,19 @@ def retained_evidence(data: ShipReportData, now: datetime | None = None) -> list
     if not evaluation:
         return []
     earned_by_ref = {c.condition_ref: (c.verdict, c.verdict_created_at) for c in data.claims}
+    earned_by_digest = {
+        condition_digest(ref): earned for ref, earned in earned_by_ref.items() if ref is not None
+    }
     if now is None:
         now = datetime.now(UTC)
     out: list[RetainedEvidence] = []
     for cond in evaluation.get("conditions", []):
         if not cond.get("dispatchable") or not cond.get("verdict_retained"):
             continue
-        verdict, earned_at = earned_by_ref.get(cond["id"], (None, None))
+        if "id_digest" in cond:
+            verdict, earned_at = earned_by_digest.get(cond["id_digest"], (None, None))
+        else:  # written before D45
+            verdict, earned_at = earned_by_ref.get(cond["id"], (None, None))
         age_days: int | None = None
         if earned_at:
             try:
@@ -495,12 +501,11 @@ def find_green_inconsistency(data: ShipReportData) -> ClaimRow | None:
 def _without_refused_passes(claims: list[ClaimRow], evaluation: dict | None) -> list[ClaimRow]:
     """D41: where the latest evaluation refused to count an earlier pass, the claim row
     shows that attempt's own result, not the older `verified` row still on record."""
-    refused = {
-        c["id"]: c for c in (evaluation or {}).get("conditions", []) if c.get("kept_verdict_refused") is True
-    }
+    entries = (evaluation or {}).get("conditions", [])
     shown: list[ClaimRow] = []
     for claim in claims:
-        attempt = refused.get(redact_text(claim.condition_ref or ""))
+        matched = entries_for_condition(entries, claim.condition_ref) if claim.condition_ref else []
+        attempt = next((e for e in matched if e.get("kept_verdict_refused") is True), None)
         if attempt is not None:
             claim = replace(
                 claim, verdict=attempt["verdict"], evidence_tier=None,

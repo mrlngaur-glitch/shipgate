@@ -208,6 +208,7 @@ from dataclasses import dataclass, replace
 from pathlib import Path
 from typing import Any
 
+from shipgate.ledger.condition_key import condition_digest, entries_for_condition
 from shipgate.ledger.redaction import redact_text
 from shipgate.ledger.writer import LedgerWriter
 from shipgate.shipfile import Shipfile
@@ -567,18 +568,19 @@ def _classify_with_flake_detection(
 def _pass_already_refused(writer: LedgerWriter, session_id: str, condition_id: str) -> bool:
     """True if this condition's most recent dispatched attempt in this session refused to
     count an earlier pass (design decision 8, D41). Stays true through later time-outs,
-    until a check observes something again. Condition ids are compared in their stored
-    (redacted) form."""
+    until a check observes something again. Entries are matched to the check by
+    `entries_for_condition` (D45); where an entry written before D45 cannot be told from
+    another check's, any refusal among them counts."""
     rows = writer.connection.execute(
         "SELECT raw_payload_redacted FROM events WHERE session_id = ? AND record_type = 'gate_evaluation' "
         "ORDER BY event_id DESC",
         (session_id,),
     ).fetchall()
-    stored_id = redact_text(condition_id)
     for (payload,) in rows:
-        for entry in json.loads(payload).get("conditions", []) if payload else []:
-            if entry.get("id") == stored_id and entry.get("dispatchable"):
-                return entry.get("kept_verdict_refused") is True
+        entries = json.loads(payload).get("conditions", []) if payload else []
+        matched = [e for e in entries_for_condition(entries, condition_id) if e.get("dispatchable")]
+        if matched:
+            return any(e.get("kept_verdict_refused") is True for e in matched)
     return False
 
 
@@ -699,7 +701,10 @@ def evaluate_gate(
                 outcomes.append(
                     ConditionOutcome(condition["id"], dispatchable=False, check_result=None, verdict_row_written=False, advisory_only=False)
                 )
-                event_conditions.append({"id": condition["id"], "type": cond_type, "dispatchable": False})
+                event_conditions.append(
+                    {"id": condition["id"], "id_digest": condition_digest(condition["id"]),
+                     "type": cond_type, "dispatchable": False}
+                )
                 continue
             if sidecar_error is not None:
                 raw_result = CheckResult(
@@ -720,7 +725,10 @@ def evaluate_gate(
             outcomes.append(
                 ConditionOutcome(condition["id"], dispatchable=False, check_result=None, verdict_row_written=False, advisory_only=False)
             )
-            event_conditions.append({"id": condition["id"], "type": cond_type, "dispatchable": False})
+            event_conditions.append(
+                {"id": condition["id"], "id_digest": condition_digest(condition["id"]),
+                 "type": cond_type, "dispatchable": False}
+            )
             continue
         else:
             if on_condition_start is not None:
@@ -810,6 +818,7 @@ def evaluate_gate(
         event_conditions.append(
             {
                 "id": condition["id"],
+                "id_digest": condition_digest(condition["id"]),
                 "type": cond_type,
                 "dispatchable": True,
                 "advisory_only": advisory_only,

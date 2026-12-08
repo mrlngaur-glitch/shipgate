@@ -16,7 +16,8 @@ import pytest
 
 from shipgate.gate.checkers import check_command_succeeds, check_tests_pass
 from shipgate.ledger import LedgerWriter
-from shipgate.report.data import gather_report_data
+from shipgate.ledger.redaction import redact_text
+from shipgate.report.data import gather_report_data, retained_evidence
 from tests.integration.test_hooks_e2e import _real_shipfile_conditions
 
 pytestmark = pytest.mark.slow
@@ -237,3 +238,82 @@ def test_every_time_out_site_marks_the_result(tmp_path, checker, command):
     result = checker(condition, tmp_path, timeout=1)
 
     assert result.timed_out is True and result.observed is False
+
+
+# D45: check names that mask to the same "[REDACTED]" must still be told apart.
+_LOOK_ALIKES = ("unit_tests_for_billing_v1", "unit_tests_for_billing_v2")
+_PLAIN = ("billing_v1", "billing_v2")
+
+
+def _two_checks(cwd: Path, names: tuple[str, str]) -> None:
+    for name in names:
+        (cwd / f"{name}.py").write_text("raise SystemExit(0)\n", encoding="utf-8")
+    _real_shipfile_conditions(
+        cwd,
+        [{"id": name, "type": "command_succeeds", "command": f'"{sys.executable}" {name}.py'} for name in names],
+    )
+
+
+def _entry(cwd: Path, index: int) -> dict:
+    conn = sqlite3.connect(cwd / ".shipgate" / "ledger.db")
+    row = conn.execute(
+        "SELECT raw_payload_redacted FROM events WHERE record_type = 'gate_evaluation' "
+        "ORDER BY event_id DESC LIMIT 1"
+    ).fetchone()
+    conn.close()
+    return json.loads(row[0])["conditions"][index]
+
+
+def _report(cwd: Path):
+    with LedgerWriter(cwd / ".shipgate" / "ledger.db") as writer:
+        return gather_report_data(cwd, writer, _SESSION)
+
+
+def _shown(cwd: Path) -> dict[str, str]:
+    return {claim.condition_ref: claim.verdict for claim in _report(cwd).claims}
+
+
+@pytest.mark.parametrize("names", [_LOOK_ALIKES, _PLAIN], ids=["names-mask-alike", "control"])
+def test_a_refused_pass_stays_refused_when_another_check_masks_alike(tmp_path, names):
+    healthy, broken = names
+    assert (redact_text(healthy) == redact_text(broken)) is (names == _LOOK_ALIKES), "vacuous setup"
+    _two_checks(tmp_path, names)
+    assert _stop(tmp_path, short_limit=True) is False
+    assert _shown(tmp_path) == {healthy: "verified", broken: "verified"}
+
+    (tmp_path / f"{broken}.py").unlink()
+    assert _stop(tmp_path, short_limit=True) is True
+    assert _entry(tmp_path, 1)["kept_verdict_refused"] is True
+    assert _shown(tmp_path)[healthy] == "verified"
+    assert _shown(tmp_path)[broken] != "verified"
+
+    _hang(tmp_path, f"{broken}.py", "if True:\n")
+    assert _stop(tmp_path, short_limit=True) is True
+    assert _entry(tmp_path, 1)["timed_out"] is True
+    assert _entry(tmp_path, 1)["kept_verdict_refused"] is True
+    assert _shown(tmp_path)[healthy] == "verified"
+    assert _shown(tmp_path)[broken] != "verified"
+
+
+def test_a_look_alikes_refusal_does_not_block_a_healthy_checks_time_out(tmp_path):
+    broken, healthy = _LOOK_ALIKES
+    _two_checks(tmp_path, _LOOK_ALIKES)
+    assert _stop(tmp_path, short_limit=True) is False
+    (tmp_path / f"{broken}.py").unlink()
+    assert _stop(tmp_path, short_limit=True) is True
+    assert _entry(tmp_path, 0)["kept_verdict_refused"] is True
+
+    _hang(tmp_path, f"{healthy}.py", "if True:\n")
+    assert _stop(tmp_path, short_limit=True) is True  # the broken one still blocks
+
+    entry = _entry(tmp_path, 1)
+    assert entry["timed_out"] is True and entry["kept_verdict_refused"] is False
+    assert entry["verdict"] == "verified" and entry["verdict_retained"] is True
+    assert _shown(tmp_path)[healthy] == "verified"
+    assert _shown(tmp_path)[broken] != "verified"
+    (age,) = retained_evidence(_report(tmp_path))
+    assert age.earned_at is not None and age.age_days == 0
+
+    (tmp_path / f"{broken}.py").write_text("raise SystemExit(0)  # passes again\n", encoding="utf-8")
+    assert _stop(tmp_path, short_limit=True) is False  # nothing left to block on
+    assert _entry(tmp_path, 1)["timed_out"] is True

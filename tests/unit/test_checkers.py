@@ -35,6 +35,7 @@ from shipgate.gate.checkers import (
     lint_command_interpreter,
     run_checker,
 )
+from shipgate.ledger.redaction import redact_text
 from shipgate.ledger.writer import LedgerWriter
 from shipgate.verdicts import EvidenceTier, Verdict
 
@@ -293,7 +294,7 @@ def test_tests_pass_named_interpreter_reason_records_both_shipfile_command_and_w
     command = f'"{PY}" -m pytest -q'
     result = check_tests_pass({"id": "c1", "type": "tests_pass", "command": command}, tmp_path)
     assert result.verdict == Verdict.VERIFIED
-    assert f"shipfile command: {command!r}" in result.reason
+    assert f"shipfile command: {redact_text(command)!r}" in result.reason
     assert "via '" in result.reason
     assert PY in result.reason
 

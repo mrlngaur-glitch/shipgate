@@ -497,8 +497,12 @@ jobs:
           #      D42: check-result reasons are redacted before disk and screen.
           # + 12 tests/integration/test_gate_kept_pass_e2e.py — D41: an earlier pass is kept
           #      only when the re-check timed out.
-          # = 691 — the current count
-          MIN_TESTS: 691
+          # = 691 — a subtotal. Superseded below — this is no longer the current count.
+          # + 3 tests/integration/test_gate_kept_pass_e2e.py and + 3 tests/unit/test_redaction.py —
+          #      D45: checks whose names mask alike are told apart; the Linux CI path masking
+          #      is pinned.
+          # = 697 — the current count
+          MIN_TESTS: 697
 
       - name: Tests
         run: python -m pytest

@@ -131,7 +131,9 @@ reasons were the exception in `v0.1.0`, and three points apply:
 - Do not share or commit such a ledger.
 
 Redaction recognises known secret shapes and secret-named fields; it cannot recognise every
-secret. Every tool-call record a hook writes does
+secret. It can also hide ordinary text that looks like a secret, such as a long folder path or
+check name with a number in it; on Linux the Python path in a message can show partly as
+`[REDACTED]`. Every tool-call record a hook writes does
 pass through `shipgate/ledger/redaction.py` before it is hashed or stored — vendor
 API-key shapes, PEM private keys, basic-auth URLs, secret-*named* fields regardless of
 their value's shape, and — since a Phase 0 spike leaked transcript content this exact
