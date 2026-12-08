@@ -26,6 +26,32 @@ code actually runs, not just exists on disk.
 > the [Actions tab](https://github.com/mrlngaur-glitch/shipgate/actions/workflows/ci.yml). On
 > `main`, CI also builds a wheel and attests its build provenance. That wheel is a temporary CI
 > artifact, not a release file.
+>
+> **Read the [known issues](#known-issues-2026-12-08) before relying on the gate.** One of them
+> can store a secret unmasked.
+
+## Known issues (2026-12-08)
+
+These apply to release `v0.1.0` and to the code on `main` today. Issues 1 and 2 are being fixed;
+this note will say when.
+
+1. **A pass can outlive its evidence.** After a check has passed once in a session, a later
+   re-check in that session that observes nothing still counts as a pass: the gate stays green and
+   does not block. Examples: all tests deleted, a broken `conftest.py`, the only test file failing
+   to import, a command failure whose error mentions a missing file. An ordinary failing test is
+   caught.
+2. **A secret in a check's output is stored unmasked.** If a command check fails and writes a
+   secret to its error output, or a secret is typed into a check's command line, ShipGate stores it
+   unmasked in the local ledger (`.shipgate/ledger.db`, in the `verdicts` and `supersessions`
+   tables) and shows it in the gate's block message and in `shipgate report` and `shipgate analyze`
+   output. Records of the agent's tool calls are masked. Do not share or commit the ledger, and
+   read report output before you paste it anywhere.
+3. **`shipgate init` does not git-ignore the ledger.** Add the line `.shipgate/` to your
+   `.gitignore` yourself. If the ledger is already committed, `git rm -r --cached .shipgate` stops
+   tracking it; it stays in your git history, so replace any secret it could hold.
+4. **By design: a time-out keeps an earlier pass.** After a check has passed once in a session, a
+   re-check that runs out of time keeps that pass. This also happens if a change makes your tests
+   hang.
 
 ShipGate converts rough plain-English requests into machine-checkable contracts, and refuses to
 accept an agent's work until its claims are verified against recorded evidence **by a party that
@@ -197,7 +223,8 @@ Done. Review the generated files, then start your agent session normally.
 
 From there, `shipgate` is not something you run by hand — the hooks `init` just wired fire on
 their own, on every tool call and at the end of every supported agent session (Claude Code or
-Devin CLI), and write to a local, append-only ledger (`.shipgate/ledger.db`, git-ignored) —
+Devin CLI), and write to a local, append-only ledger (`.shipgate/ledger.db`, which `shipgate init`
+does not git-ignore for you — see [known issue 3](#known-issues-2026-12-08)) —
 every one of its five tables refuses `UPDATE`/`DELETE` outright, and its evidence-bearing
 tables (`events`, `claims`, `verdicts`) are additionally hash-chained so a tampered row can be
 named exactly (see `SECURITY.md` and `docs/ledger_schema_design.md` for the full scope). What
@@ -368,8 +395,10 @@ See `SECURITY.md` — how to report a vulnerability, what's actually enforced to
 disk-verified-but-CI-unconfirmed, and the known limitations this project states about
 itself rather than leaves for someone else to find. In brief: pinned + hash-verified
 dependencies for the dev/CI install, no hook makes a network call (tested, CI-confirmed),
-and secrets are redacted before anything reaches the ledger — by value or by dict key,
-adversarially tested, not just confirmed against the shapes it was built to catch.
+and secrets in recorded tool calls are redacted before they reach the ledger — by value or by dict
+key, adversarially tested, not just confirmed against the shapes it was built to catch. **Exception
+today: the reason text of a check result is not redacted** (see
+[known issue 2](#known-issues-2026-12-08)).
 
 ## Repository map
 

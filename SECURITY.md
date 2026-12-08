@@ -29,6 +29,19 @@ ShipGate is pre-1.0. Releases are listed on the repository's
 [Releases page](https://github.com/mrlngaur-glitch/shipgate/releases). Until a 1.0 release, only
 the latest commit on `main` is supported — there is no backport policy yet.
 
+## Known issues (2026-12-08)
+
+These apply to release `v0.1.0` and to the code on `main` today. The
+[README](README.md#known-issues-2026-12-08) describes each one in full.
+
+1. After a pass, a later re-check in the same session that observes nothing (for example, all
+   tests deleted) still counts as a pass. Being fixed.
+2. A secret in a failing command check's error output, or typed into a check's command line, is
+   stored unmasked in `.shipgate/ledger.db` and shown by the block message, `shipgate report` and
+   `shipgate analyze`. Being fixed.
+3. `shipgate init` does not git-ignore `.shipgate/`. Add it to your `.gitignore` yourself.
+4. By design, after a pass, a re-check that runs out of time keeps the earlier pass.
+
 ## What's already enforced, and how to verify it yourself
 
 **This note is retired, as it said it would be, the first time CI actually ran.** CI's
@@ -67,7 +80,8 @@ the next time one happens.)
 
 - **No network calls from hooks** — both tests named just below ran in CI and passed on
   all seven runs.
-- **Secrets never reach the ledger** — the full `tests/unit/test_redaction.py` and
+- **Secrets never reach the ledger** (exception found 2026-12-08: check-result reasons, see
+  [Known issues](#known-issues-2026-12-08)) — the full `tests/unit/test_redaction.py` and
   `tests/unit/test_hooks.py` suites (including the dict-key regression) ran in CI and
   passed on all seven runs; they are ordinary members of the 429 collected at run
   32295996939, not a separate CI step.
@@ -105,8 +119,13 @@ walks every module under `shipgate/hooks/` and fails the build if any of them im
 (`test_hooks_cannot_open_a_socket_at_runtime`) proves the same thing behaviorally, not
 just by import.
 
-**Secrets never reach the ledger, in a value or in a key.** Every payload a hook writes
-passes through `shipgate/ledger/redaction.py` before it is hashed or stored — vendor
+**Secrets never reach the ledger, in a value or in a key — with one exception today
+(2026-12-08).** The reason text of a check result is **not** redacted: a secret in a failing
+command check's error output, or typed into a check's command line, is stored unmasked in the
+`verdicts` and `supersessions` tables and shown by the Stop hook's block message,
+`shipgate report` and `shipgate analyze`. Do not share or commit the ledger. This is being fixed.
+Every tool-call record a hook writes does
+pass through `shipgate/ledger/redaction.py` before it is hashed or stored — vendor
 API-key shapes, PEM private keys, basic-auth URLs, secret-*named* fields regardless of
 their value's shape, and — since a Phase 0 spike leaked transcript content this exact
 way — a secret used as a dict **key**, not only a value. This has been adversarially
