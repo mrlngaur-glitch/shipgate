@@ -501,8 +501,25 @@ jobs:
           # + 3 tests/integration/test_gate_kept_pass_e2e.py and + 3 tests/unit/test_redaction.py —
           #      D45: checks whose names mask alike are told apart; the Linux CI path masking
           #      is pinned.
-          # = 697 — the current count
-          MIN_TESTS: 697
+          # = 697 — a subtotal. Superseded below — this is no longer the current count.
+          # + 17 tests/unit/test_hook_project_root.py — D49: a turn that ends in a subfolder
+          #      is gated by the project's shipfile. Two of them are Windows-only.
+          # = 714 — a subtotal. Superseded below — this is no longer the current count.
+          # + 9 tests/unit/test_state_dir_gitignore.py — D43: .shipgate/ is ignored by git.
+          # = 723 — a subtotal. Superseded below — this is no longer the current count.
+          # + 61 tests/unit/test_checker_could_not_start.py and + 2 tests/integration/test_gate_kept_pass_e2e.py —
+          #      D29: a check whose program cannot start reads unverified, not contradicted.
+          # = 786 — a subtotal. Superseded below — this is no longer the current count.
+          # + 11 tests/unit/test_interpreter_without_exe.py and + 1 tests/unit/test_hook_wiring.py —
+          #      D52: an interpreter path written without .exe counts as present on Windows.
+          #      Five of them are Windows-only.
+          # = 798 — a subtotal. Superseded below — this is no longer the current count.
+          # + 2 tests/unit/test_cli_report.py — D46: `status` tells two masked check names apart.
+          # = 800 — a subtotal. Superseded below — this is no longer the current count.
+          # + 1 net in tests/unit/test_cli_report.py — D53: `status` prints no trace of a hidden name
+          #      (two D46 tests replaced by three).
+          # = 801 — the current count
+          MIN_TESTS: 801
 
       - name: Tests
         run: python -m pytest

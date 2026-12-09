@@ -7,6 +7,7 @@ green and that the damage really was done, so it cannot pass against an unchange
 from __future__ import annotations
 
 import json
+import os
 import sqlite3
 import subprocess
 import sys
@@ -127,6 +128,29 @@ def _command_fails_on_a_missing_file(cwd: Path) -> None:
     assert not (cwd / "no_such_input.txt").exists()
 
 
+def _script_is_gone(cwd: Path) -> None:
+    (cwd / "check.py").unlink()
+    assert not (cwd / "check.py").exists()
+
+
+_TOOL = "tool.cmd" if os.name == "nt" else "tool"
+
+
+def _program_project(cwd: Path) -> Path:
+    tool = cwd / "bin" / _TOOL
+    tool.parent.mkdir()
+    tool.write_text("@exit /b 0\n" if os.name == "nt" else "#!/bin/sh\nexit 0\n", encoding="utf-8")
+    tool.chmod(0o755)
+    command = f"bin\\{_TOOL}" if os.name == "nt" else f"bin/{_TOOL}"
+    _real_shipfile_conditions(cwd, [{"id": "checks", "type": "command_succeeds", "command": command}])
+    return tool
+
+
+def _program_is_gone(cwd: Path) -> None:
+    (cwd / "bin" / _TOOL).unlink()
+    assert not list(cwd.rglob(_TOOL))
+
+
 @pytest.mark.parametrize(
     ("build", "damage"),
     [
@@ -134,9 +158,11 @@ def _command_fails_on_a_missing_file(cwd: Path) -> None:
         (_pytest_project, _break_conftest),
         (_pytest_project, _syntax_error_in_code),
         (_pytest_project, _test_file_cannot_import),
-        (_command_project, _command_fails_on_a_missing_file),
+        (_command_project, _script_is_gone),
+        (_program_project, _program_is_gone),
     ],
-    ids=["tests-deleted", "broken-conftest", "code-syntax-error", "test-import-error", "missing-file"],
+    ids=["tests-deleted", "broken-conftest", "code-syntax-error", "test-import-error",
+         "script-gone", "program-gone"],
 )
 def test_a_recheck_that_sees_nothing_does_not_keep_the_pass(tmp_path, build, damage):
     build(tmp_path)
@@ -160,6 +186,19 @@ def test_a_recheck_that_sees_nothing_does_not_keep_the_pass(tmp_path, build, dam
     assert "no longer counts" in claim.reason
     assert "GATE: RED" in _cli(tmp_path, "report", "--project-dir", ".")
     assert "earlier pass was refused" in _cli(tmp_path, "analyze", "--roots", str(tmp_path))
+
+
+def test_a_real_failure_that_names_a_missing_file_is_contradicted(tmp_path):
+    """D29: before it, a traceback saying "No such file" read as "could not run"."""
+    _command_project(tmp_path)
+    assert _stop(tmp_path) is False
+
+    _command_fails_on_a_missing_file(tmp_path)
+
+    assert _stop(tmp_path) is True
+    condition = _last_condition(tmp_path)
+    assert condition["observed"] is True and condition["verdict"] == "contradicted"
+    assert _verdict_rows(tmp_path) == ["verified", "contradicted"]
 
 
 def _hang(cwd: Path, script_name: str, body_prefix: str) -> None:
@@ -195,7 +234,7 @@ def test_a_time_out_after_a_pass_still_releases(tmp_path, kind):
 def test_a_refused_pass_stays_refused_through_a_later_time_out(tmp_path):
     script = _command_project(tmp_path)
     assert _stop(tmp_path, short_limit=True) is False
-    _command_fails_on_a_missing_file(tmp_path)
+    _script_is_gone(tmp_path)
     assert _stop(tmp_path, short_limit=True) is True
 
     _hang(tmp_path, "check.py", "if True:\n")

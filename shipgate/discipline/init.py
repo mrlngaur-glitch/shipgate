@@ -56,6 +56,8 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Literal
 
+from shipgate.ledger.state_dir import keep_state_dir_out_of_git
+
 from .templates import (
     CLAUDE_MD_BEGIN_MARKER,
     CLAUDE_MD_END_MARKER,
@@ -368,11 +370,24 @@ def _merge_settings_json(project_root: Path) -> FileOutcome:
     return FileOutcome(path=str(path), action="merged", reason=reason)
 
 
+def _prepare_state_dir(project_root: Path) -> None:
+    """D43: `.shipgate/` is made here, already ignored by git, before any hook runs. A
+    folder that cannot be made is left to the hooks to report; the three files below
+    still get written."""
+    state_dir = project_root / ".shipgate"
+    try:
+        state_dir.mkdir(exist_ok=True)
+    except OSError:
+        return
+    keep_state_dir_out_of_git(state_dir)
+
+
 def run_init(project_root: Path, *, intent_summary: str, test_command: str) -> InitResult:
     """The one entrypoint `shipgate/cli.py`'s `init` command calls. Each of the three
     files is handled independently — a refusal on one (e.g. an existing shipfile) does
     not stop the other two from being written or merged; `InitResult.any_refused` tells
     the caller whether to exit non-zero."""
+    _prepare_state_dir(project_root)
     return InitResult(
         shipfile=_write_shipfile(project_root, intent_summary=intent_summary, test_command=test_command),
         claude_md=_merge_claude_md(project_root),

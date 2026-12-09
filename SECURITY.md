@@ -29,19 +29,24 @@ ShipGate is pre-1.0. Releases are listed on the repository's
 [Releases page](https://github.com/mrlngaur-glitch/shipgate/releases). Until a 1.0 release, only
 the latest commit on `main` is supported — there is no backport policy yet.
 
-## Known issues (2026-12-08)
+## Known issues (2026-12-09)
 
-Issues 1 and 2 are fixed in `v0.1.1`. Issues 3, 4 and 5 apply to `v0.1.0`, to `v0.1.1` and to
-the code on `main`. The [README](README.md#known-issues-2026-12-08) describes each one in full.
+Issues 1 and 2 are fixed in `v0.1.1`. Issues 3 and 5 are fixed in `v0.1.2`. Issue 4 is by design.
+Issues 6 to 11 are limits that still apply to `v0.1.2`. The [README](README.md#known-issues-2026-12-09) describes each one in full.
 
 1. Fixed in `v0.1.1` (2026-12-08): after a pass, a later re-check that observed nothing (for
    example, all tests deleted) still counted as a pass.
 2. Fixed in `v0.1.1` (2026-12-08): a secret in a check's error output or command line was stored
    unmasked. Ledgers written by `v0.1.0` may still hold such rows.
-3. `shipgate init` does not git-ignore `.shipgate/`. Add it to your `.gitignore` yourself.
+3. Fixed in `v0.1.2`: ShipGate now keeps `.shipgate/` out of git itself. An already-committed ledger stays tracked, and stray `.shipgate/` folders from before `v0.1.2` get no ignore note.
 4. By design, after a pass, a re-check that runs out of time keeps the earlier pass.
-5. A check whose program cannot start can be reported as `contradicted` (failed) although it never
-   ran.
+5. Fixed in `v0.1.2`: a check whose program cannot start is reported `unverified`, not `contradicted`.
+   Older records are not rewritten.
+6. A turn that ends in a folder outside the project, with no `shipfile.yaml` above it, is not checked.
+7. On Windows, `echo x && missing_program` can still read as failed.
+8. Windows error messages in other languages are not recognised.
+9. Stray `.shipgate/` folders from before `v0.1.2` get no ignore note.
+10. An already-committed ledger stays tracked.
 
 ## What's already enforced, and how to verify it yourself
 
@@ -81,8 +86,9 @@ the next time one happens.)
 
 - **No network calls from hooks** — both tests named just below ran in CI and passed on
   all seven runs.
-- **Secrets never reach the ledger** (exception found 2026-12-08: check-result reasons, see
-  [Known issues](#known-issues-2026-12-08)) — the full `tests/unit/test_redaction.py` and
+- **Secrets never reach the ledger** (exceptions: check-result reasons, found 2026-12-08, and a short
+  fingerprint of each check's full name, found 2026-12-09; see
+  [Known issues](#known-issues-2026-12-09)) — the full `tests/unit/test_redaction.py` and
   `tests/unit/test_hooks.py` suites (including the dict-key regression) ran in CI and
   passed on all seven runs; they are ordinary members of the 429 collected at run
   32295996939, not a separate CI step.
@@ -129,6 +135,13 @@ reasons were the exception in `v0.1.0`, and three points apply:
   so they are not rewritten), and `shipgate report` and `shipgate analyze` print those rows as
   stored.
 - Do not share or commit such a ledger.
+
+A second exception, still open in `v0.1.2` (known issue 11): the ledger stores, for every check, the
+first 16 characters of an unsalted hash of its full, unmasked name, so two checks whose names mask
+alike stay apart. A short, guessable secret written in a check name (for example
+`DB_PASSWORD=hunter2`, which masks to `DB_PASSWORD=[REDACTED]`) could be confirmed from a ledger
+file by hashing guesses. Keep secrets out of check names; `shipfile.yaml` is plain text anyway.
+Changing what the ledger stores is a ledger-format change and needs its own plan.
 
 Redaction recognises known secret shapes and secret-named fields; it cannot recognise every
 secret. It can also hide ordinary text that looks like a secret, such as a long folder path or

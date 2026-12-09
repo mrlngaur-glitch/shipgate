@@ -18,6 +18,7 @@ from shipgate.cli import app
 from shipgate.discipline.session import open_project_ledger
 from shipgate.gate.orchestrator import evaluate_gate
 from shipgate.hooks import stop as stop_module
+from shipgate.ledger.condition_key import condition_digest
 from shipgate.shipfile import Shipfile
 
 runner = CliRunner()
@@ -281,3 +282,48 @@ def test_report_session_flag_overrides_the_default_most_recent_session(tmp_path)
 
     explicit_result = runner.invoke(app, ["report", "--project-dir", str(tmp_path), "--session", "s-old"])
     assert "GATE: GREEN" in explicit_result.output
+
+
+# --- D46/D53: two look-alike checks read apart in `status`, without a hidden-name trace ---
+
+
+def _long_id_command(check_id: str) -> dict:
+    return {"id": check_id, "type": "command_succeeds", "command": f'"{PY}" -c "import sys; sys.exit(0)"'}
+
+
+def _digest_runs(digest: str, size: int = 6) -> list[str]:
+    return [digest[i : i + size] for i in range(len(digest) - size + 1)]
+
+
+def test_status_tells_two_masked_check_names_apart_without_any_trace_of_either_name(tmp_path):
+    first, second = "unit_tests_for_billing_v1", "unit_tests_for_billing_v2"
+    _seed_evaluation(tmp_path, [_long_id_command(first), _long_id_command(second)])
+    result = runner.invoke(app, ["status", "--project-dir", str(tmp_path)])
+    lines = [line for line in result.output.splitlines() if line.startswith("[")]
+    assert len(lines) == 2, result.output
+    ids = [line.split(":", 1)[0] for line in lines]
+    assert ids[0] != ids[1], f"both checks print as {ids[0]!r}"
+    assert first not in result.output and second not in result.output
+    # D53: nothing printed is derived from the hidden text, so no run of the stored
+    # fingerprint (D46 printed its first 8 characters) may appear.
+    for name in (first, second):
+        for run in _digest_runs(condition_digest(name)):
+            assert run not in result.output, f"{run!r} from the stored fingerprint is printed"
+
+
+def test_status_masked_label_is_the_checks_position_in_shipfile_order(tmp_path):
+    masked_a, masked_b = "unit_tests_for_billing_v1", "unit_tests_for_billing_v2"
+    _seed_evaluation(tmp_path, [_long_id_command(masked_a), _passing_command(), _long_id_command(masked_b)])
+    result = runner.invoke(app, ["status", "--project-dir", str(tmp_path)])
+    lines = [line for line in result.output.splitlines() if line.startswith("[")]
+    assert len(lines) == 3, result.output
+    assert "done_conditions entry 1" in lines[0] and "[REDACTED]" in lines[0]
+    assert lines[1].startswith("[") and "] ok: " in lines[1]
+    assert "done_conditions entry 3" in lines[2] and "[REDACTED]" in lines[2]
+
+
+def test_status_leaves_an_unmasked_check_name_exactly_as_before(tmp_path):
+    _seed_evaluation(tmp_path, [_passing_command()])
+    result = runner.invoke(app, ["status", "--project-dir", str(tmp_path)])
+    assert "] ok: " in result.output
+    assert "done_conditions entry" not in result.output

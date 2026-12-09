@@ -179,6 +179,23 @@ def test_interpreter_exists_but_module_does_not_import_is_a_failure(tmp_path: Pa
     assert any("failed" in issue.reason for issue in report.issues)
 
 
+def test_d52_hook_interpreter_written_without_exe_is_not_called_missing(tmp_path: Path):
+    """D52 (Windows only): the hook shell finds `python` without its `.exe`, so the doctor
+    must not say it "does not exist"."""
+    import os
+
+    import pytest
+
+    if os.name != "nt":
+        pytest.skip("a missing .exe is only forgiven on Windows")
+    _write_settings(tmp_path, sys.executable[: -len(".exe")])
+    _seed_genuine_hook_fire(tmp_path, age_days=0.0)
+
+    report = check_hook_wiring(tmp_path)
+
+    assert not report.has_failures, [i.reason for i in report.issues]
+
+
 def test_missing_ledger_with_configured_hooks_is_a_warning_not_a_failure(tmp_path: Path):
     """Expected right after a fresh `shipgate init`, before the first tool call —
     must not be reported as broken."""

@@ -485,6 +485,23 @@ def _open_ledger_or_report_p12(project_dir: Path) -> LedgerWriter:
         raise typer.Exit(code=3) from None
 
 
+def _status_check_name(cond: dict, position: int) -> str:
+    """The name `status` prints for one check (D46, reworked by D53). A masked name reads
+    `[REDACTED]`, the same for every masked check, so it also gets the check's position in
+    the recorded evaluation, counted from 1. The evaluation lists the checks in
+    `shipfile.yaml`'s `done_conditions` order (one entry per condition, in that order), so
+    the number tells the reader which entry to look at, and two masked checks read apart.
+
+    Nothing printed is derived from the hidden name: D46 printed the first 8 characters of
+    its stored fingerprint, an unsalted hash that could confirm a guessed short secret
+    (`DB_PASSWORD=hunter2` masks to `DB_PASSWORD=[REDACTED]`). A position carries no
+    information about the text."""
+    name = str(cond["id"])
+    if "[REDACTED]" in name:
+        return f"{name} (done_conditions entry {position})"
+    return name
+
+
 @app.command()
 def status(
     project_dir: Path = typer.Option(Path("."), "--project-dir"),
@@ -516,14 +533,14 @@ def status(
         typer.echo("no gate evaluation recorded yet for this session (no shipfile, or Stop hasn't run).")
         raise typer.Exit(code=2)
 
-    for cond in evaluation.get("conditions", []):
+    for position, cond in enumerate(evaluation.get("conditions", []), start=1):
         if cond.get("dispatchable"):
             retained_note = (
                 " (retained evidence — not re-observed this run)"
                 if cond.get("verdict_retained")
                 else ""
             )
-            typer.echo(f"[{cond['verdict']}] {cond['id']}: {cond['reason']}{retained_note}")
+            typer.echo(f"[{cond['verdict']}] {_status_check_name(cond, position)}: {cond['reason']}{retained_note}")
 
     if evaluation.get("should_block"):
         typer.echo("\nGATE: RED")

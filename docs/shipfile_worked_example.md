@@ -74,7 +74,7 @@ below). Seven structured types exist, and the worked example uses all seven:
 | `tests_pass` | A real test command actually runs and passes |
 | `file_exists` | A specific file is actually on disk |
 | `forbidden_pattern_absent` | Something that shouldn't be there (like a leftover `TODO`) really isn't |
-| `command_succeeds` | An arbitrary command (a linter, a build step) actually exits clean |
+| `command_succeeds` | An arbitrary command (a linter, a build step) actually exits clean. If its program cannot start, the check reads `unverified` (nothing was checked), not `contradicted` |
 | `emission_traced` | A specific signal actually fired — not "should have fired" |
 | `runtime_evidence` | Something was actually observed running — a log line, an endpoint, a database row |
 | `inventory_complete` | *Every* match of a search has a stated outcome — "3 of 5 fixed" is never accepted as done |

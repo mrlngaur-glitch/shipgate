@@ -37,6 +37,7 @@ from datetime import UTC, datetime
 from pathlib import Path
 from typing import NamedTuple
 
+from shipgate.ledger.state_dir import keep_state_dir_out_of_git
 from shipgate.ledger.writer import LedgerWriter
 
 DEFAULT_LEDGER_RELPATH = Path(".shipgate") / "ledger.db"
@@ -119,6 +120,7 @@ def open_project_ledger(project_root: Path) -> LedgerWriter:
     hook-issued `gate_evaluation` event land in the same database."""
     db_path = project_root / DEFAULT_LEDGER_RELPATH
     db_path.parent.mkdir(parents=True, exist_ok=True)
+    keep_state_dir_out_of_git(db_path.parent)
     return LedgerWriter(db_path, corpus_root=project_root)
 
 

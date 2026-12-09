@@ -1,10 +1,13 @@
 """`Stop` hook entrypoint. **This is where the gate actually gates** (task 2.6,
-Phase 2): if the project has a shipfile at `<cwd>/shipfile.yaml`, every
+Phase 2): if the project has a shipfile at `<project>/shipfile.yaml`, every
 `Stop` calls `shipgate.gate.evaluate_gate` and blocks the stop when the gate isn't green,
 up to the retry cap — Gate B condition #1 ("a false completion is blocked") and
 condition #4 ("the retry cap produces an honest red") both live here.
 
-**No shipfile at `<cwd>/shipfile.yaml`** — nothing to gate on; behaves exactly as before
+**Which folder is `<project>`** (D49): the hook's `cwd`, or its nearest parent that has
+a `shipfile.yaml` (`_common.resolve_project_root`). Below, `cwd` means that folder.
+
+**No shipfile in `cwd` or above it** — nothing to gate on; behaves exactly as before
 (writes the observational event, always allows the stop).
 
 **Shipfile present but invalid** (`ShipfileSyntaxError` / `ShipfileValidationError`) —
@@ -182,6 +185,7 @@ from ._common import (
     open_project_ledger,
     read_hook_input,
     reconcile_abandoned_gates,
+    resolve_project_root,
     utc_now_iso,
 )
 
@@ -422,7 +426,7 @@ def run(stdin_text: str | None = None) -> int:
         return 0
 
     session_id = payload["session_id"]
-    cwd = payload["cwd"]
+    cwd = resolve_project_root(payload["cwd"])  # D49: the project, not the subfolder
     # D3: state carried to the outer catch so a crash can be RECORDED, not just
     # stderr'd — the stage the run reached, this run's sentinel id (if it got that
     # far), and a monotonic clock for duration (wall-clock `now` strings are

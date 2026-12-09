@@ -20,6 +20,7 @@ from ._common import (
     ensure_utf8_streams,
     open_project_ledger,
     read_hook_input,
+    resolve_project_root,
     utc_now_iso,
 )
 
@@ -41,7 +42,7 @@ def run(stdin_text: str | None = None) -> int:
         return 0
 
     session_id = payload["session_id"]
-    cwd = payload["cwd"]
+    cwd = resolve_project_root(payload["cwd"])  # D49: the project, not the subfolder
 
     try:
         with open_project_ledger(cwd) as writer:

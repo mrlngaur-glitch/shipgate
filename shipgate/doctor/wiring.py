@@ -56,6 +56,8 @@ from dataclasses import dataclass
 from datetime import datetime
 from pathlib import Path
 
+from shipgate.gate.checkers import find_program_file
+
 _HOOK_EVENTS = ("PreToolUse", "PostToolUse", "Stop")
 # The exact invocation shape `shipgate/discipline/templates.py` writes:
 # "<python path> -m shipgate.hooks.<name>". Matching on this substring is how a
@@ -359,7 +361,8 @@ def check_hook_wiring(project_dir: Path) -> WiringReport:
             continue
 
         interpreter, module = parsed
-        if not Path(interpreter).is_file():
+        interpreter_file = find_program_file(Path(interpreter), windows=os.name == "nt")
+        if interpreter_file is None:
             issues.append(HookWiringIssue(
                 event, "fail",
                 f"configured interpreter does not exist on disk: {interpreter} — this hook has "

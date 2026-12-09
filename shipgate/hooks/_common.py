@@ -32,6 +32,7 @@ from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
 
+from shipgate.ledger.state_dir import keep_state_dir_out_of_git
 from shipgate.ledger.writer import LedgerWriter
 
 #: Not one of `sessions`/`subagent` per se — a live hook has no way to tell, from the
@@ -48,6 +49,11 @@ DEFAULT_TRANSCRIPT_TIER = "session"
 #: AND points at a real directory — a bogus value falls through exactly like an
 #: absent one, never gets trusted.
 _PROJECT_DIR_ENV_VARS = ("DEVIN_PROJECT_DIR", "CLAUDE_PROJECT_DIR")
+
+#: The same name as `shipgate.gate.DEFAULT_SHIPFILE_FILENAME`, repeated here (a test pins
+#: the two together) so PreToolUse/PostToolUse do not have to import the gate on every
+#: tool call just to learn it.
+_SHIPFILE_FILENAME = "shipfile.yaml"
 
 
 class HookInputError(ValueError):
@@ -218,6 +224,48 @@ def utc_now_iso() -> str:
     return datetime.now(UTC).strftime("%Y-%m-%dT%H:%M:%SZ")
 
 
+def _has_shipfile(folder: Path) -> bool:
+    """A folder that cannot be read counts as having none."""
+    try:
+        return (folder / _SHIPFILE_FILENAME).exists()
+    except OSError:
+        return False
+
+
+def resolve_project_root(cwd: str) -> str:
+    """The project a hook event belongs to: `cwd` itself or its nearest parent that has
+    a `shipfile.yaml`. Every hook uses the answer for the rules, the ledger and the
+    checks alike.
+
+    D49: the hooks used to look in `cwd` only, so a turn that ended one folder down was
+    not gated at all and left a stray ledger there.
+
+    The walk stops before the user's home folder and before the drive or filesystem
+    root: a `shipfile.yaml` in either never adopts the folders below it (`cwd` itself is
+    always honoured). It does not stop at a `.git` folder. Paths are compared as `Path`
+    objects, so Windows drive-letter case does not matter, and links are not followed.
+
+    With no shipfile found, or on any problem, `cwd` is returned unchanged, so such a
+    folder behaves exactly as before and a `cwd` that does not exist still meets
+    `open_project_ledger`'s refusal. Never raises."""
+    try:
+        here = Path(os.path.abspath(cwd))
+        if not here.is_dir() or _has_shipfile(here):
+            return cwd
+        try:
+            home: Path | None = Path(os.path.abspath(Path.home()))
+        except (RuntimeError, OSError):
+            home = None
+        for folder in here.parents:
+            if folder == home or folder == folder.parent:
+                break
+            if _has_shipfile(folder):
+                return str(folder)
+    except (OSError, ValueError, TypeError):
+        pass
+    return cwd
+
+
 def open_project_ledger(cwd: str) -> LedgerWriter:
     """Opens (creating if needed) `<cwd>/.shipgate/ledger.db`. `corpus_root=Path(cwd)`
     so `sessions.source_dir` can honestly be `"."` — a live hook-originated session
@@ -242,6 +290,7 @@ def open_project_ledger(cwd: str) -> LedgerWriter:
         )
     db_path = root / ".shipgate" / "ledger.db"
     db_path.parent.mkdir(parents=True, exist_ok=True)
+    keep_state_dir_out_of_git(db_path.parent)
     return LedgerWriter(db_path, corpus_root=root)
 
 
@@ -472,5 +521,6 @@ __all__ = [
     "open_project_ledger",
     "read_hook_input",
     "reconcile_abandoned_gates",
+    "resolve_project_root",
     "utc_now_iso",
 ]

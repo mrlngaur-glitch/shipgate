@@ -146,26 +146,15 @@ distinguish the two; `unverified-vacuous` already covers both honestly. The
 recognition bug was the whole defect for the pytest-shaped case.
 
 **For every other case — a non-pytest command, or `command_succeeds`, where no
-collected-count machinery exists at all — the fix is a new, explicit "could the
-command even execute" check (`_command_could_not_execute`) run before a nonzero exit
-is allowed to render `CONTRADICTED`.** POSIX shells conventionally return exit code
-127 for "command not found" — checked first, cheaply. Windows' `cmd.exe` has no such
-dedicated code (a real failing linter and a missing one both come back as plain `1`),
-so this also matches a short, explicit, comment-justified allowlist of the actual
-wordings each shell/interpreter is known to use (`"is not recognized as an internal
-or external command"`, `"command not found"`, `": not found"`, `"no such file or
-directory"`, `"no module named"`). **Deliberately conservative in the safe direction,
-stated as such, not silently picked:** a false negative here (a real not-found case
-this list doesn't happen to match) reproduces today's bug in the same direction it
-already existed in — no regression. A false positive (a genuine tool failure whose
-own output happens to contain one of these phrases) trades a correct `CONTRADICTED`
-for an `UNVERIFIED` — the founder's own explicit instruction for this exact
-ambiguity: *"if you cannot tell them apart, the honest verdict is unverified."* Not
-`UNVERIFIED_VACUOUS`: that verdict means a real, completed search that positively
-confirmed emptiness (see the module docstring above); "the shell never even launched
-the program" has no completed search behind it at all — `UNVERIFIED`'s own definition
-("no evidence either way") is the precise match, matching this file's own established
-convention for a timeout or an unrecognized-runner exit-0 (see above).
+collected-count machinery exists at all — a "could the program even start" check runs
+before a nonzero exit is allowed to render `CONTRADICTED`** (`_missing_program_path`
+before the run, `_could_not_start` after it). It was a list of phrases looked for
+anywhere in the error output; D29 replaced it, because that list missed real
+cannot-start cases and caught real failures. Only signs a program that ran would not
+produce are accepted (design and its limits: `docs/analyst_briefs/D29_design_2026-12-08.md`).
+The verdict is `UNVERIFIED`, not `UNVERIFIED_VACUOUS`: that verdict means a real,
+completed search that positively confirmed emptiness (see above); a program that never
+launched has no completed search behind it.
 
 **A third, related option the founder offered — resolving project-local tooling
 (prepending the project's own `venv`/`.venv`/`Scripts`/`bin` onto `PATH` before
@@ -250,8 +239,10 @@ from __future__ import annotations
 import os
 import re
 import shlex
+import shutil
 import signal
 import sqlite3
+import stat
 import subprocess
 import sys
 import time
@@ -546,7 +537,7 @@ def lint_command_interpreter(command: str, project_root: Path) -> str | None:
                 f"{_interpreter_example(sys.platform)}"
             )
         resolved = _resolve_named_interpreter(shape.named_interpreter, project_root)
-        if not resolved.is_file():
+        if find_program_file(resolved, windows=os.name == "nt") is None:
             return (
                 f"command {command!r} names interpreter {shape.named_interpreter!r} "
                 f"which does not resolve under {project_root} (resolved: {resolved}) "
@@ -570,7 +561,7 @@ def lint_command_interpreter(command: str, project_root: Path) -> str | None:
         return None
     if _PYTHON_BASENAME_RE.match(first) or first in _PYTEST_EXECUTABLE_BASENAMES:
         resolved = _resolve_named_interpreter(first_token, project_root)
-        if not resolved.is_file():
+        if find_program_file(resolved, windows=os.name == "nt") is None:
             return (
                 f"command {command!r} names {first_token!r} which does not resolve "
                 f"under {project_root} (resolved: {resolved}) — the check can never "
@@ -579,35 +570,208 @@ def lint_command_interpreter(command: str, project_root: Path) -> str | None:
     return None
 
 
-#: Textual signals that the shell/interpreter could not find or launch the target
-#: program at all — as distinct from launching it and getting a real, failing exit
-#: code. See module docstring, "Sixth founder finding": a conservative, explicit
-#: allowlist, not a blanket "any nonzero exit" or "the word not found anywhere"
-#: heuristic — a miss here just reproduces today's status quo (no regression); a
-#: false match trades a CONTRADICTED for an UNVERIFIED, the safe direction per the
-#: founder's own instruction ("if you cannot tell them apart, the honest verdict is
-#: unverified").
-_COMMAND_NOT_FOUND_SIGNALS = (
-    "is not recognized as an internal or external command",  # Windows cmd.exe
-    "command not found",  # bash / zsh
-    ": not found",  # POSIX sh, e.g. "sh: 1: ruff: not found"
-    "no such file or directory",  # POSIX exec() failure surfaced by some shells
-    "no module named",  # `<interpreter> -m <missing module>` — Blocker 2's own shape
+# --- "could not start" is not "ran and failed" (D29) ----------------------------------
+
+#: What Windows' shell says, in English, when it launched nothing. Counted only when the
+#: error output holds nothing else and there is no normal output.
+_WINDOWS_SHELL_ONLY_RE = re.compile(
+    r"(?:(?:The system cannot find the path specified\."
+    r"|'[^\r\n]*' is not recognized as an internal or external command,\s*"
+    r"operable program or batch file\."
+    r"|This version of [^\r\n]+ is not compatible with the version of Windows you're running\."
+    r"\s*Check your computer's system information and then contact the software publisher\."
+    r")\s*)+"
+)
+
+#: Python's own single line when it never reached the program. A traceback is more than
+#: one line, so a program that ran and failed does not match.
+_PYTHON_NEVER_RAN_RE = re.compile(
+    r"[^\r\n]*python[^\\/:\r\n]*: [^\r\n]*(?:No module named |can't open file )[^\r\n]*",
+    re.IGNORECASE,
+)
+
+_CMD_BUILTINS = frozenset(
+    "assoc break call cd chdir cls color copy date del dir echo endlocal erase exit for ftype "  # noqa: SIM905
+    "goto if md mkdir mklink move path pause popd prompt pushd rd rem ren rename rmdir set "
+    "setlocal shift start time title type ver verify vol".split()
+)
+_SH_BUILTINS = frozenset(
+    ". : [ ! alias bg break case cd command continue echo eval exec exit export false fc fg for "  # noqa: SIM905
+    "getopts hash if jobs kill newgrp printf pwd read readonly return set shift test times trap "
+    "true type ulimit umask unalias unset until wait while".split()
 )
 
 
-def _command_could_not_execute(proc: subprocess.CompletedProcess) -> bool:
-    """`True` when the evidence indicates the target program never actually ran —
-    the shell/interpreter itself failed to resolve or launch it — as opposed to the
-    program running and exiting with a real failure. POSIX shells conventionally use
-    exit code 127 for "command not found"; Windows `cmd.exe` has no distinct code for
-    this (a real failing tool and a missing one both come back as plain `1`), so this
-    also checks `stderr` for the well-known phrasings each shell/interpreter is
-    actually known to use — see `_COMMAND_NOT_FOUND_SIGNALS`."""
-    if proc.returncode == 127:
+def _first_word(command: str, *, windows: bool) -> str | None:
+    """The program a command names first, or `None` when that cannot be read safely."""
+    split = _split_leading_command_token(command)
+    if split is None:
+        return None
+    word = split[0]
+    stripped = command.strip()
+    if stripped[0] in "\"'":
+        if windows and stripped[0] == "'":
+            return None  # cmd.exe does not treat ' as a quote
+        after = stripped[len(word) + 2 : len(word) + 3]
+        if after and not after.isspace():
+            return None  # `"dir"\tool`: the quoted part is only the start of the path
+    elif any(char.isspace() for char in word):
+        return None
+    return word or None
+
+
+def _is_builtin(word: str, *, windows: bool) -> bool:
+    if not windows:
+        return word in _SH_BUILTINS
+    # cmd.exe lets a built-in run straight into its argument: `dir/b`, `cd..`, `echo.x`
+    head = re.match(r"[a-z]*", word.lower()).group()
+    return head in _CMD_BUILTINS and word[len(head) : len(head) + 1] in ("", "\\", "/", ".", ":", "+", "[")
+
+
+def _has_shell_operator(command: str, *, windows: bool) -> bool:
+    operators = "&|<>\n" if windows else "&|<>\n;"
+    quotes = '"' if windows else "\"'"
+    open_quote = None
+    for char in command.strip():
+        if open_quote:
+            open_quote = None if char == open_quote else open_quote
+        elif char in quotes:
+            open_quote = char
+        elif char in operators:
+            return True
+    return False
+
+
+def _program_file_may_exist(path: Path, *, windows: bool) -> bool:
+    """`False` only when there is certainly no such file. Windows also tries the usual
+    program extensions, as the shell does."""
+    candidates = [str(path)]
+    if windows:
+        extensions = os.environ.get("PATHEXT") or ".COM;.EXE;.BAT;.CMD"
+        candidates += [str(path) + ext for ext in extensions.split(";") if ext]
+    for candidate in candidates:
+        try:
+            if stat.S_ISREG(os.stat(candidate).st_mode):
+                return True
+        except (FileNotFoundError, NotADirectoryError):
+            continue
+        except (OSError, ValueError):
+            return True  # cannot tell, so do not claim it is missing
+    return False
+
+
+def find_program_file(path: Path, *, windows: bool) -> Path | None:
+    """The file that `path` names, or `None`. Windows also tries the usual program
+    extensions, as the shell does (D52: `venv/Scripts/python` means `python.exe`).
+    The exact name wins. Unlike `_program_file_may_exist`, an error reading a candidate
+    counts as not found: this is for naming the file that will be run."""
+    candidates = [path]
+    if windows:
+        extensions = os.environ.get("PATHEXT") or ".COM;.EXE;.BAT;.CMD"
+        candidates += [Path(str(path) + ext) for ext in extensions.split(";") if ext]
+    for candidate in candidates:
+        try:
+            if stat.S_ISREG(os.stat(candidate).st_mode):
+                return candidate
+        except (OSError, ValueError):
+            continue
+    return None
+
+
+def _missing_program_path(command: str, project_root: Path, *, windows: bool | None = None) -> str | None:
+    """Before running: the first word, if it is plainly a path with no file behind it.
+    Anything the shell might read differently gives `None`, and the command is run.
+    Does not depend on the language Windows speaks."""
+    windows = os.name == "nt" if windows is None else windows
+    word = _first_word(command, windows=windows)
+    if word is None or not any(sep in word for sep in ("\\/" if windows else "/")):
+        return None
+    unsure = '%!*?^"~=,;' if windows else "$`*?[\\\"'~="
+    if any(char in unsure for char in word) or word[0] in "({@!":
+        return None
+    if (windows and _is_builtin(word, windows=True)) or _has_shell_operator(command, windows=windows):
+        return None
+    if windows and "/" in word:
+        # cmd.exe also takes a switch glued to a program's name: `ipconfig/all`
+        head = word.split("/", 1)[0]
+        if head not in ("", ".", "..") and "\\" not in head and (
+            shutil.which(head) or _program_file_may_exist(project_root / head, windows=True)
+        ):
+            return None
+    path = Path(word)
+    if not path.is_absolute():
+        path = project_root / path
+    return None if _program_file_may_exist(path, windows=windows) else word
+
+
+def _output_shows_nothing_started(
+    returncode: int, stdout: str | None, stderr: str | None, *, windows: bool
+) -> bool:
+    error = (stderr or "").strip()
+    if windows:
+        if returncode == 9009 or (returncode == 103 and "No Python at" in error):
+            return True
+        if not (stdout or "").strip() and _WINDOWS_SHELL_ONLY_RE.fullmatch(error):
+            return True
+    elif returncode in (126, 127):
         return True
-    stderr_lower = (proc.stderr or "").lower()
-    return any(signal in stderr_lower for signal in _COMMAND_NOT_FOUND_SIGNALS)
+    return _PYTHON_NEVER_RAN_RE.fullmatch(error) is not None
+
+
+def _could_not_start(
+    command: str,
+    project_root: Path,
+    returncode: int,
+    stdout: str | None,
+    stderr: str | None,
+    *,
+    windows: bool | None = None,
+) -> bool:
+    """After a non-zero exit: `True` when the evidence says the program never ran. When
+    in doubt it ran, and the failure stands."""
+    windows = os.name == "nt" if windows is None else windows
+    if _output_shows_nothing_started(returncode, stdout, stderr, windows=windows):
+        return True
+    word = _first_word(command, windows=windows)
+    if word is None or not re.fullmatch(r"[A-Za-z0-9_.+-]+", word) or word in (".", ".."):
+        return False
+    if _is_builtin(word, windows=windows) or shutil.which(word):
+        return False
+    return not (windows and _program_file_may_exist(project_root / word, windows=True))
+
+
+def _could_not_start_reason(command: str, what_happened: str) -> str:
+    return (
+        "could not start the program for this check, so nothing was checked and this says "
+        f"nothing about your code. Command: {redact_text(command)!r}. What happened: "
+        f"{what_happened}. Fix the path or install the tool."
+    )
+
+
+def _exit_and_error(returncode: int, stderr: str | None) -> str:
+    # masked in full before it is cut, so a half key cannot slip past the patterns
+    return f"exit {returncode}, {redact_text(stderr or '').strip()[:300]!r}"
+
+
+def _run_check_command(
+    condition_id: str, command: str, project_root: Path, timeout: float
+) -> subprocess.CompletedProcess | CheckResult:
+    """The finished process, or the `UNVERIFIED` result for a command that never ran.
+    `subprocess.TimeoutExpired` is the caller's to handle."""
+    missing = _missing_program_path(command, project_root)
+    if missing is not None:
+        what = f"not run: there is no program at {redact_text(missing)!r} under {project_root}"
+    else:
+        proc = _run_shell_command_bounded(command, cwd=project_root, timeout=timeout)
+        if proc.returncode == 0 or not _could_not_start(
+            command, project_root, proc.returncode, proc.stdout, proc.stderr
+        ):
+            return proc
+        what = _exit_and_error(proc.returncode, proc.stderr)
+    return CheckResult(
+        condition_id, Verdict.UNVERIFIED, None,
+        reason=_could_not_start_reason(command, what), observed=False,
+    )
 
 
 #: `max_age` uses the same duration grammar as `verify_after` (schema.py's
@@ -808,7 +972,8 @@ def check_tests_pass(
             # subprocess runs -- a nonexistent path must never fall through to
             # silently running this gate's own interpreter instead.
             resolved = _resolve_named_interpreter(shape.named_interpreter, project_root)
-            if not resolved.is_file():
+            found = find_program_file(resolved, windows=os.name == "nt")
+            if found is None:
                 return CheckResult(
                     condition_id,
                     Verdict.UNVERIFIED,
@@ -822,9 +987,9 @@ def check_tests_pass(
                     observed=False,
                 )
             base_argv = (
-                [str(resolved)]
+                [str(found)]
                 if shape.kind == "pytest_executable"
-                else [str(resolved), "-m", "pytest"]
+                else [str(found), "-m", "pytest"]
             )
 
         try:
@@ -860,16 +1025,19 @@ def check_tests_pass(
                 observed=False,
             )
         if not result.ran_any_tests:
+            reason = (
+                f"pytest collected 0 tests under {project_root} via "
+                f"'{' '.join(result.command)}' (shipfile command: {redact_text(command)!r}) — a "
+                "clean run here confirms nothing was checked, not that everything passed"
+            )
+            if result.exit_code != 0 and _output_shows_nothing_started(
+                result.exit_code, result.stdout, result.stderr, windows=os.name == "nt"
+            ):
+                reason = _could_not_start_reason(
+                    command, _exit_and_error(result.exit_code, result.stderr)
+                )
             return CheckResult(
-                condition_id,
-                Verdict.UNVERIFIED_VACUOUS,
-                None,
-                reason=(
-                    f"pytest collected 0 tests under {project_root} via "
-                    f"'{' '.join(result.command)}' (shipfile command: {redact_text(command)!r}) — a "
-                    "clean run here confirms nothing was checked, not that everything passed"
-                ),
-                observed=False,
+                condition_id, Verdict.UNVERIFIED_VACUOUS, None, reason=reason, observed=False
             )
         if result.all_passed:
             return CheckResult(
@@ -896,7 +1064,7 @@ def check_tests_pass(
     # Non-pytest test command: no collected-count reporter exists for it yet (stated
     # gap, see module docstring) — falls back to a bare exit-code check.
     try:
-        proc = _run_shell_command_bounded(command, cwd=project_root, timeout=timeout)
+        proc = _run_check_command(condition_id, command, project_root, timeout)
     except subprocess.TimeoutExpired:
         return CheckResult(
             condition_id,
@@ -909,6 +1077,8 @@ def check_tests_pass(
             observed=False,
             timed_out=True,
         )
+    if isinstance(proc, CheckResult):
+        return proc
     if proc.returncode == 0:
         # Founder review finding, fixed: an exit code alone does not confirm "tests
         # actually ran" for a runner this module doesn't have collected-count
@@ -921,22 +1091,6 @@ def check_tests_pass(
                 f"command exited 0 (command: {redact_text(command)!r}), but this checker has no "
                 "collected-count machinery for a non-pytest runner and cannot confirm "
                 "any test actually ran — not a pass. See reporters/pytest_reporter.py"
-            ),
-            observed=False,
-        )
-    if _command_could_not_execute(proc):
-        # Sixth founder finding (Blocker 2's general shape): a nonzero exit from a
-        # command that never actually ran — not found, module missing — is "no
-        # evidence either way," not a failing test. See module docstring.
-        return CheckResult(
-            condition_id,
-            Verdict.UNVERIFIED,
-            None,
-            reason=(
-                f"command could not be run (command: {redact_text(command)!r}): "
-                f"{redact_text(proc.stderr)[:300]!r} — the shell/interpreter itself failed to "
-                "resolve or launch it; no evidence either way about whether tests "
-                "pass, not a failure of the tests themselves"
             ),
             observed=False,
         )
@@ -1317,7 +1471,7 @@ def check_command_succeeds(
     condition_id = condition["id"]
     command = condition["command"]
     try:
-        proc = _run_shell_command_bounded(command, cwd=project_root, timeout=timeout)
+        proc = _run_check_command(condition_id, command, project_root, timeout)
     except subprocess.TimeoutExpired:
         return CheckResult(
             condition_id,
@@ -1330,24 +1484,12 @@ def check_command_succeeds(
             observed=False,
             timed_out=True,
         )
+    if isinstance(proc, CheckResult):
+        return proc
     if proc.returncode == 0:
         return CheckResult(
             condition_id, Verdict.VERIFIED, EvidenceTier.RUNTIME_VERIFIED,
             reason=f"command exited 0 (command: {redact_text(command)!r})", observed=True,
-        )
-    if _command_could_not_execute(proc):
-        # Sixth founder finding (Blocker 1): "'ruff' is not recognized" is "I could
-        # not run your linter," not "your linter failed" — see module docstring.
-        return CheckResult(
-            condition_id,
-            Verdict.UNVERIFIED,
-            None,
-            reason=(
-                f"command could not be run (command: {redact_text(command)!r}): "
-                f"{redact_text(proc.stderr)[:300]!r} — the shell/interpreter itself failed to "
-                "resolve or launch it, not a failure of the underlying tool"
-            ),
-            observed=False,
         )
     return CheckResult(
         condition_id, Verdict.CONTRADICTED, None,
