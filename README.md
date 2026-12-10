@@ -2,6 +2,8 @@
 
 **The independent completion gate for AI coding agents — the agent doesn't get to grade its own homework.**
 
+**Why this exists:** [read the essay](docs/why-shipgate.md).
+
 AI coding agents constantly fall into a classic trap: declaring victory the moment code is written to disk, regardless of whether declared done-conditions actually ran or produced evidence. I built ShipGate to close that loop by establishing an independent validation layer—because an AI should never grade its own homework.
 
 **What it does:** Run `shipgate init` to wire Claude Code hooks that write to a local,

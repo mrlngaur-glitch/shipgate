@@ -54,6 +54,8 @@ NEVER_PUBLISH_TOP_LEVEL = {
                              # launch-decision material naming the founder's own projects;
                              # same class as PHASE_PLAN.md, ruled never-publish at creation
     "ANALYST_DISCIPLINE_CHARTER.md",
+    "plugins",  # directory -- source of the separately published Claude-directory
+                # plugin; it goes to its own repository, never into this archive
     "Archive",  # directory -- prefix-matched in the archive check below
     "analyst_inbox",  # directory -- pilot/fleet correspondence from OTHER projects, sent
                       # to this analyst in confidence: their deadlines, live-money dates,
@@ -240,6 +242,7 @@ PUBLISHED_DOCS_CHILDREN = {
     "shipfile_worked_example.yaml",
     "spikes",
     "verdicts_explainer.md",
+    "why-shipgate.md",  # launch essay (A5), founder-approved for publication 2026-12-10
     "external_tester_instructions.md",  # A7 cold-install tester sheet (Session 092) --
                                         # ruled PUBLISHABLE: contents are the public clone URL,
                                         # stranger-facing install/demo steps, and a high-level
@@ -332,6 +335,9 @@ def test_archive_ships_no_never_publish_path(archive_members):
         for member in archive_members
         if member == never_publish_path or member.startswith(never_publish_path + "/")
     ]
+    # A plugin manifest folder anywhere in the archive is a plugin file that moved
+    # outside `plugins/`. Holds where the tree is absent (an exported copy) too.
+    leaked += [m for m in archive_members if ".claude-plugin" in m.split("/")]
     assert not leaked, (
         f"never-publish path(s) present in `git archive HEAD` output: {sorted(leaked)} "
         f"-- .gitattributes' export-ignore is not actually excluding these; this is "

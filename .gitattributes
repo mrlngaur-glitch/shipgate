@@ -100,3 +100,6 @@ docs/agent_host_universality_2026-11-10.md export-ignore
 # `shipgate init`, never inherited from this repo.
 .claude/ export-ignore
 .devin/ export-ignore
+
+# Source of the separately published Claude-directory plugin and its local checks.
+plugins/ export-ignore
