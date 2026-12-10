@@ -32,7 +32,8 @@ the latest commit on `main` is supported — there is no backport policy yet.
 ## Known issues (2026-12-09)
 
 Issues 1 and 2 are fixed in `v0.1.1`. Issues 3 and 5 are fixed in `v0.1.2`. Issue 4 is by design.
-Issues 6 to 11 are limits that still apply to `v0.1.2`. The [README](README.md#known-issues-2026-12-09) describes each one in full.
+Issues 6 to 10 are limits that still apply to `v0.1.3`. Issues 11 and 12 are partly fixed in `v0.1.3`
+(new records only). The [README](README.md#known-issues-2026-12-09) describes each one in full.
 
 1. Fixed in `v0.1.1` (2026-12-08): after a pass, a later re-check that observed nothing (for
    example, all tests deleted) still counted as a pass.
@@ -47,6 +48,10 @@ Issues 6 to 11 are limits that still apply to `v0.1.2`. The [README](README.md#k
 8. Windows error messages in other languages are not recognised.
 9. Stray `.shipgate/` folders from before `v0.1.2` get no ignore note.
 10. An already-committed ledger stays tracked.
+11. Partly fixed in `v0.1.3` (new records only): ledgers written by `v0.1.0` to `v0.1.2` hold every check's
+    name in plain text. A check whose name holds a recognisable secret is now refused.
+12. Partly fixed in `v0.1.3` (new records only): ledgers written before `v0.1.3` may hold short passwords
+    from recorded commands. Replace any such secret.
 
 ## What's already enforced, and how to verify it yourself
 
@@ -86,9 +91,9 @@ the next time one happens.)
 
 - **No network calls from hooks** — both tests named just below ran in CI and passed on
   all seven runs.
-- **Secrets never reach the ledger** (exceptions: check-result reasons, found 2026-12-08, and a short
-  fingerprint of each check's full name, found 2026-12-09; see
-  [Known issues](#known-issues-2026-12-09)) — the full `tests/unit/test_redaction.py` and
+- **Recognised secrets are masked before they reach the ledger** (it does not recognise every
+  secret, and ledgers from earlier versions may hold some: check-result reasons, check names and
+  mid-line passwords; see [Known issues](#known-issues-2026-12-09)) — the full `tests/unit/test_redaction.py` and
   `tests/unit/test_hooks.py` suites (including the dict-key regression) ran in CI and
   passed on all seven runs; they are ordinary members of the 429 collected at run
   32295996939, not a separate CI step.
@@ -126,8 +131,8 @@ walks every module under `shipgate/hooks/` and fails the build if any of them im
 (`test_hooks_cannot_open_a_socket_at_runtime`) proves the same thing behaviorally, not
 just by import.
 
-**Secrets are redacted before they reach the ledger, in a value or in a key.** Check-result
-reasons were the exception in `v0.1.0`, and three points apply:
+**Secrets the redactor recognises are masked before they reach the ledger, in a value or in a
+key.** Check-result reasons were an exception in `v0.1.0`, and three points apply:
 
 - Fixed in `v0.1.1` (2026-12-08): check-result reasons, claim text and the gate's messages are
   redacted before they are written or shown.
@@ -136,15 +141,20 @@ reasons were the exception in `v0.1.0`, and three points apply:
   stored.
 - Do not share or commit such a ledger.
 
-A second exception, still open in `v0.1.2` (known issue 11): the ledger stores, for every check, the
-first 16 characters of an unsalted hash of its full, unmasked name, so two checks whose names mask
-alike stay apart. A short, guessable secret written in a check name (for example
-`DB_PASSWORD=hunter2`, which masks to `DB_PASSWORD=[REDACTED]`) could be confirmed from a ledger
-file by hashing guesses. Keep secrets out of check names; `shipfile.yaml` is plain text anyway.
-Changing what the ledger stores is a ledger-format change and needs its own plan.
+Two more exceptions are partly fixed in `v0.1.3` (new records only); older ledgers are not rewritten
+(known issues 11 and 12):
 
-Redaction recognises known secret shapes and secret-named fields; it cannot recognise every
-secret. It can also hide ordinary text that looks like a secret, such as a long folder path or
+- Ledgers written by `v0.1.0` to `v0.1.2` hold every check's full name in plain text in the `claims`
+  and `verdicts` tables. From `v0.1.3` a check whose name holds a recognisable secret is refused and
+  recorded by its position only. A secret in no recognisable form is still stored as typed, and
+  since `v0.1.1` the ledger stores a 16-character unsalted hash of every check name.
+- Ledgers written before `v0.1.3` may hold short passwords from recorded commands, because a
+  secret-named `NAME=value` was masked only at the start of a line. Replace any such secret.
+
+Redaction recognises known secret shapes, secret-named fields and secret-named assignments; it
+cannot recognise every secret. It does not catch, for example, `--password VALUE`, `-pVALUE`,
+`-u user:VALUE`, `"password": "VALUE"` written inside a string, `PWD=VALUE` or
+`Authorization: Basic ...`. It can also hide ordinary text that looks like a secret, such as a long folder path or
 check name with a number in it; on Linux the Python path in a message can show partly as
 `[REDACTED]`. Every tool-call record a hook writes does
 pass through `shipgate/ledger/redaction.py` before it is hashed or stored — vendor

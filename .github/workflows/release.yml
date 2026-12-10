@@ -1,0 +1,128 @@
+name: Release wheel
+
+# Builds the wheel from a release's tagged commit, attests it, and attaches that same
+# file to the release. Nothing without an attestation is attached.
+#
+# Trigger: `release: published`, not a tag push. The release then already exists, so the
+# attach step never races its creation, and a tag with no release attaches nothing.
+#
+# `workflow_dispatch` (with a tag) re-runs it for an existing release without moving the
+# tag: started from `main`, it uses main's copy of this file and still builds the tag's
+# commit. One limit of that path: the attestation records the commit the workflow ran
+# from (main), not the tag's commit. The job summary states both.
+
+on:
+  release:
+    types: [published]
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: "Tag of an existing release, for example v0.1.3"
+        required: true
+        type: string
+
+permissions:
+  contents: read
+
+env:
+  # Reaches the shell only as an environment variable, never pasted into a script.
+  TAG: ${{ github.event.release.tag_name || inputs.tag }}
+
+jobs:
+  build:
+    if: github.event.repository.private == false
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      id-token: write
+      attestations: write
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
+        with:
+          ref: refs/tags/${{ env.TAG }}
+          persist-credentials: false
+
+      - uses: actions/setup-python@5fda3b95a4ea91299a34e894583c3862153e4b97  # v7.0.0
+        with:
+          python-version: "3.12"
+
+      - name: Build wheel
+        run: |
+          python -m pip install --upgrade pip
+          pip wheel . -w dist --no-deps
+
+      - name: The wheel's version must equal the tag
+        shell: python
+        run: |
+          import glob, os, re, sys, zipfile
+
+          tag = os.environ["TAG"]
+          if not re.fullmatch(r"v[0-9]+\.[0-9]+\.[0-9]+", tag):
+              sys.exit(f"::error::tag {tag!r} is not of the form vX.Y.Z")
+          wheels = glob.glob("dist/*.whl")
+          if len(wheels) != 1:
+              sys.exit(f"::error::expected exactly one wheel in dist/, found {len(wheels)}")
+          with zipfile.ZipFile(wheels[0]) as archive:
+              name = next(n for n in archive.namelist() if n.endswith(".dist-info/METADATA"))
+              metadata = archive.read(name).decode("utf-8")
+          version = re.search(r"^Version: (\S+)", metadata, re.MULTILINE).group(1)
+          filename = os.path.basename(wheels[0])
+          if version != tag[1:] or not filename.startswith(f"shipgate-{version}-"):
+              sys.exit(f"::error::{filename} is version {version}, but the tag is {tag}")
+          print(f"{filename} matches tag {tag}")
+
+      - name: Record what was built from where
+        run: >-
+          echo "Built $TAG from commit $(git rev-parse HEAD);
+          workflow ran from $GITHUB_REF at $GITHUB_SHA" | tee -a "$GITHUB_STEP_SUMMARY"
+
+      - name: Attest build provenance
+        uses: actions/attest-build-provenance@96b4a1ef7235a096b17240c259729fdd70c83d45  # v2
+        with:
+          subject-path: "dist/*.whl"
+
+      - name: Hand the attested wheel to the attach job
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02  # v4
+        with:
+          name: shipgate-release-wheel
+          path: dist/*.whl
+          if-no-files-found: error
+          overwrite: true
+
+  attach:
+    needs: build
+    if: github.event.repository.private == false
+    runs-on: ubuntu-latest
+    # The only job that can write. It checks out nothing and runs no repository code:
+    # only the preinstalled gh.
+    permissions:
+      contents: write
+      actions: read       # download this run's artifact
+      attestations: read  # check the attestation before attaching
+    env:
+      GH_TOKEN: ${{ github.token }}
+      GH_REPO: ${{ github.repository }}
+    steps:
+      - name: Download the attested wheel
+        run: gh run download "$GITHUB_RUN_ID" --name shipgate-release-wheel --dir dist
+
+      - name: Refuse a file this workflow did not attest
+        run: |
+          shopt -s nullglob
+          wheels=(dist/*)
+          if [ "${#wheels[@]}" -ne 1 ]; then
+            echo "::error::expected exactly one file, found ${#wheels[@]}"
+            exit 1
+          fi
+          gh attestation verify "${wheels[0]}" --repo "$GITHUB_REPOSITORY" \
+            --signer-workflow "$GITHUB_REPOSITORY/.github/workflows/release.yml"
+
+      - name: Attach it to the release
+        run: |
+          existing=$(gh release view "$TAG" --json assets \
+            --jq '[.assets[].name | select(endswith(".whl"))] | join(" ")')
+          if [ -n "$existing" ]; then
+            echo "::error::release $TAG already carries $existing; it is not replaced"
+            exit 1
+          fi
+          gh release upload "$TAG" dist/*.whl

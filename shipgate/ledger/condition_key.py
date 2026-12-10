@@ -10,11 +10,29 @@ from __future__ import annotations
 import hashlib
 from collections.abc import Iterable
 
-from .redaction import redact_text
+from .redaction import mask_strict_secrets, redact_text
 
 #: Under the redaction fallback's 24-character threshold, so the stored value is never
 #: masked itself (same reason as the orchestrator's `_FINGERPRINT_HEX_LENGTH`).
 _DIGEST_HEX_LENGTH = 16
+
+
+def is_refused_check_id(condition_id: str) -> bool:
+    """D55: a check name that holds a secret. Such a check is not run and its name is
+    never recorded; its position in `done_conditions` stands in for it."""
+    return mask_strict_secrets(condition_id) != condition_id
+
+
+def refused_check_label(position: int) -> str:
+    """What stands in for a refused name. `position` counts from 1."""
+    return f"refused check at done_conditions position {position}"
+
+
+def refused_check_reason(position: int) -> str:
+    return (
+        f"rename the check at done_conditions position {position}: its name looks like it "
+        "holds a secret, so ShipGate does not run it and does not record the name"
+    )
 
 
 def condition_digest(condition_id: str) -> str:

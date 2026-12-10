@@ -75,7 +75,11 @@ from dataclasses import dataclass, replace
 from datetime import UTC, datetime
 from pathlib import Path
 
-from shipgate.ledger.condition_key import condition_digest, entries_for_condition
+from shipgate.ledger.condition_key import (
+    condition_digest,
+    entries_for_condition,
+    is_refused_check_id,
+)
 from shipgate.ledger.integrity import ChainForkedError, ChainTamperedError, verify_all_chains
 from shipgate.ledger.writer import LedgerWriter
 from shipgate.verdicts import Verdict
@@ -515,6 +519,23 @@ def _without_refused_passes(claims: list[ClaimRow], evaluation: dict | None) -> 
     return shown
 
 
+def _hide_refused_names(claims: list[ClaimRow]) -> list[ClaimRow]:
+    """D55: a claim recorded under a name that holds a secret (a ledger written before
+    this rule) is shown without the name and never as a pass. The row itself is not
+    touched: the ledger is append-only."""
+    shown: list[ClaimRow] = []
+    for number, claim in enumerate(claims, start=1):
+        if claim.condition_ref and is_refused_check_id(claim.condition_ref):
+            hidden = f"check with a refused name (claim {number}, recorded earlier)"
+            claim = replace(
+                claim, claim_id=hidden, text=hidden, condition_ref=None, evidence_tier=None,
+                verdict=Verdict.UNVERIFIED.value, verdict_created_at=None,
+                reason="rename the check: its name looks like it holds a secret",
+            )
+        shown.append(claim)
+    return shown
+
+
 def gather_report_data(project_dir: Path, writer: LedgerWriter, session_id: str) -> ShipReportData:
     conn = writer.connection
     tokens_input, tokens_output, tokens_cache_read = _token_totals(conn, session_id)
@@ -522,7 +543,7 @@ def gather_report_data(project_dir: Path, writer: LedgerWriter, session_id: str)
     return ShipReportData(
         project_dir=project_dir,
         session_id=session_id,
-        claims=_without_refused_passes(_claims_for_session(conn, session_id), evaluation),
+        claims=_hide_refused_names(_without_refused_passes(_claims_for_session(conn, session_id), evaluation)),
         latest_gate_evaluation=evaluation,
         gate_unavailable=read_gate_unavailable_marker(project_dir),
         blast_radius_count=_blast_radius_count(conn, session_id),

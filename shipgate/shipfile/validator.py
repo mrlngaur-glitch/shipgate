@@ -14,6 +14,8 @@ import re
 
 from jsonschema import Draft202012Validator
 
+from shipgate.ledger.condition_key import is_refused_check_id, refused_check_label
+
 from .schema import (
     BLOCK_SCHEMAS,
     CONDITION_TYPE_SCHEMAS,
@@ -203,6 +205,21 @@ def _validate_done_condition_ids_are_unique(conditions: list) -> list[str]:
     return errors
 
 
+def _without_refused_names(data: object, errors: list[str]) -> list[str]:
+    """D55: error text is printed and stored, so a check name that holds a secret is
+    replaced by its position wherever an error quotes it."""
+    conditions = data.get("done_conditions") if isinstance(data, dict) else None
+    if not isinstance(conditions, list):
+        return errors
+    for position, entry in enumerate(conditions, start=1):
+        name = entry.get("id") if isinstance(entry, dict) else None
+        if not isinstance(name, str) or not is_refused_check_id(name):
+            continue
+        label = refused_check_label(position)
+        errors = [e.replace(repr(name), repr(label)).replace(name, label) for e in errors]
+    return errors
+
+
 def validate_shipfile(data: object) -> list[str]:
     """Validate a parsed (but not yet defaulted) shipfile mapping. Returns a list of
     specific error strings — empty means valid. Never raises; `parser.py` is what
@@ -258,4 +275,4 @@ def validate_shipfile(data: object) -> list[str]:
                 errors.extend(_validate_done_condition_entry(i, entry))
             errors.extend(_validate_done_condition_ids_are_unique(conditions))
 
-    return errors
+    return _without_refused_names(data, errors)

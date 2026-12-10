@@ -16,6 +16,10 @@ lists-of-dicts — plus regression guards that this product's own vocabulary
 (`tokens_input`, `session_id`, …) doesn't get swept up as collateral damage.
 """
 
+import time
+
+import pytest
+
 from shipgate.ledger.condition_key import condition_digest, entries_for_condition
 from shipgate.ledger.redaction import REDACTED_MARKER, redact_json, redact_text
 
@@ -472,3 +476,117 @@ def test_entries_written_before_the_digest_are_matched_by_masked_id():
     other = {"id": "[REDACTED]", "id_digest": condition_digest("unit_tests_for_billing_v1")}
     assert entries_for_condition([other, exact], asked) == [exact]
     assert entries_for_condition([other], asked) == []
+
+
+# --- D56: an assignment is a secret wherever it sits in the line ---------------------------
+
+_MID_LINE_LEAKS = [
+    pytest.param(
+        "docker run -e POSTGRES_PASSWORD=example postgres",
+        "docker run -e POSTGRES_PASSWORD=[REDACTED] postgres",
+        id="docker-env-flag",
+    ),
+    pytest.param("cd x; PGPASSWORD=hunter2 psql", "cd x; PGPASSWORD=[REDACTED] psql", id="after-semicolon"),
+    pytest.param("mysql --password=hunter2 db", "mysql --password=[REDACTED] db", id="long-option"),
+    pytest.param(
+        # The unmatched closing quote is part of the value's word, so it goes with it.
+        'curl -H "X-API-KEY: abc123def" https://x',
+        'curl -H "X-API-KEY: [REDACTED] https://x',
+        id="hyphenated-header",
+    ),
+    pytest.param(
+        "file_exists: DB_PASSWORD=hunter2", "file_exists: DB_PASSWORD=[REDACTED]", id="claim-text"
+    ),
+    pytest.param('mysql --password="correct horse" db', "mysql --password=[REDACTED] db", id="quoted-value"),
+]
+
+
+@pytest.mark.parametrize("text,expected", _MID_LINE_LEAKS)
+def test_a_secret_named_assignment_mid_line_is_masked_and_keeps_its_name(text, expected):
+    redacted, found = redact_json({"command": text})
+
+    assert redacted["command"] == expected
+    assert found is True
+
+
+@pytest.mark.parametrize(
+    "text,expected",
+    [
+        ("DB_PASSWORD=hunter2", "DB_PASSWORD=[REDACTED]"),
+        ("  export API_KEY=abc", "  export API_KEY=[REDACTED]"),
+        ("API_KEY: not-vendor-shaped", "API_KEY: [REDACTED]"),
+        ("\tclient_secret = abc", "\tclient_secret = [REDACTED]"),
+        ("A=1\nAUTH_TOKEN=abc\nB=2", "A=1\nAUTH_TOKEN=[REDACTED]\nB=2"),
+        ('PASSWORD="ab"cd', "PASSWORD=[REDACTED]"),
+        ('PASSWORD=ab"cd', "PASSWORD=[REDACTED]"),
+    ],
+)
+def test_line_start_assignments_still_mask(text, expected):
+    assert redact_text(text) == expected
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        "DEBUG=true PORT=8080 pytest -q",
+        "git commit -m 'rotate the password'",
+        "export PATH=$HOME/bin:$PATH",
+        "password:\nnext line stays",
+    ],
+)
+def test_text_without_a_secret_assignment_is_left_alone(text):
+    assert redact_text(text) == text
+
+
+def test_a_quote_that_closes_a_string_does_not_swallow_the_rest_of_the_command():
+    command = 'echo "token:" && shipgate declare-task-class docs "tidy"'
+
+    assert "&& shipgate declare-task-class docs" in redact_text(command)
+
+
+@pytest.mark.parametrize("run", ["a-" * 100_000, "token" * 40_000, "x_" * 100_000 + "="], ids=["dashes", "words", "ends-in-equals"])
+def test_a_long_run_without_a_value_is_scanned_in_linear_time(run):
+    # Hooks redact every tool call; a quadratic rule would stall the agent.
+    started = time.perf_counter()
+    redact_text(run)
+
+    assert time.perf_counter() - started < 2.0
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        "This is NOT a pass: no condition was confirmed",
+        "gate not green - suite-passes: contradicted (command exited 1)",
+        "gate not green - tests-pass: unverified-vacuous (0 tests)",
+        "claude --max-tokens=4096 --run",
+        "usage max_tokens: 4096, tokens_input=12",
+        "summary passed=801 bypass_cache: no",
+    ],
+)
+def test_ordinary_words_that_contain_a_secret_word_are_left_alone(text):
+    # D56 over-masking guard: ShipGate's own sentences and check names must stay readable.
+    assert redact_text(text) == text
+
+
+@pytest.mark.parametrize(
+    "text,secret",
+    [
+        ("gpg --passphrase=hunter2 x", "hunter2"),
+        ("tool --secretkey=hunter2", "hunter2"),
+        ("run DB_PASS=hunter2 now", "hunter2"),
+        ("call(apiKey=hunter2)", "hunter2"),
+        ("$env:ADMIN_PASSWORD='hunter2'; ./run", "hunter2"),
+        ("curl 'https://h/x?access_token=hunter2'", "hunter2"),
+    ],
+)
+def test_other_mid_line_secret_names_are_masked(text, secret):
+    assert secret not in redact_text(text)
+
+
+@pytest.mark.parametrize(
+    "text",
+    ["mysecretvalue=hunter2", "export passed_key_token=hunter2", "  PASSWORDFILE: hunter2"],
+)
+def test_what_the_line_start_rule_masked_before_it_still_masks(text):
+    assert "hunter2" not in redact_text(text)

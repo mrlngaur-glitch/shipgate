@@ -208,7 +208,13 @@ from dataclasses import dataclass, replace
 from pathlib import Path
 from typing import Any
 
-from shipgate.ledger.condition_key import condition_digest, entries_for_condition
+from shipgate.ledger.condition_key import (
+    condition_digest,
+    entries_for_condition,
+    is_refused_check_id,
+    refused_check_label,
+    refused_check_reason,
+)
 from shipgate.ledger.redaction import redact_text
 from shipgate.ledger.writer import LedgerWriter
 from shipgate.shipfile import Shipfile
@@ -622,6 +628,53 @@ def _load_sidecar_claimed_items(project_root: Path, condition_id: str) -> tuple[
     return data, None
 
 
+def _refused_outcome(
+    writer: LedgerWriter,
+    project_root: Path,
+    session_id: str,
+    condition: dict[str, Any],
+    position: int,
+    *,
+    now: str,
+) -> tuple[ConditionOutcome, dict[str, Any]]:
+    """D55: one check whose name holds a secret. It is not run, it is never green, and
+    only its position goes into the claim, the verdict, the event and the messages. The
+    other checks are evaluated as usual.
+
+    An entry with nothing to run (no checker, or `inventory_complete` with no claims
+    file) stays outside the green/red decision, as it would under any other name."""
+    label = refused_check_label(position)
+    cond_type = condition.get("type")
+    runnable = cond_type in CHECKERS or (
+        cond_type == "inventory_complete"
+        and (project_root / SIDECAR_CLAIMS_DIRNAME / f"{condition['id']}.json").exists()
+    )
+    entry: dict[str, Any] = {
+        "id": label, "id_digest": condition_digest(label), "type": cond_type, "dispatchable": runnable,
+    }
+    if not runnable:
+        return ConditionOutcome(label, False, None, verdict_row_written=False, advisory_only=False), entry
+
+    reason = refused_check_reason(position)
+    claim_id = f"{session_id}:{label}"
+    _ensure_claim(
+        writer, claim_id=claim_id, session_id=session_id, condition={"id": label, "type": cond_type}, now=now
+    )
+    # This claim only ever holds `unverified`, so one row per session is the whole history.
+    write_row = writer.current_verdict(claim_id) is None
+    if write_row:
+        writer.insert_verdict(
+            claim_id=claim_id, verdict=Verdict.UNVERIFIED, evidence_tier=None, reason=reason, created_at=now
+        )
+    result = CheckResult(label, Verdict.UNVERIFIED, None, reason, observed=False)
+    entry.update(
+        advisory_only=False, raw_verdict=result.verdict.value, raw_reason=reason,
+        verdict=result.verdict.value, reason=reason, observed=False, verdict_row_written=write_row,
+        verdict_retained=False, timed_out=False, kept_verdict_refused=False,
+    )
+    return ConditionOutcome(label, True, result, verdict_row_written=write_row, advisory_only=False), entry
+
+
 def evaluate_gate(
     shipfile: Shipfile,
     project_root: Path,
@@ -692,6 +745,14 @@ def evaluate_gate(
 
     for condition_index, condition in enumerate(shipfile["done_conditions"]):
         cond_type = condition.get("type")
+
+        if is_refused_check_id(condition["id"]):
+            outcome, entry = _refused_outcome(
+                writer, project_root, session_id, condition, condition_index + 1, now=now
+            )
+            outcomes.append(outcome)
+            event_conditions.append(entry)
+            continue
 
         if cond_type == "inventory_complete":
             claimed_items, sidecar_error = _load_sidecar_claimed_items(project_root, condition["id"])

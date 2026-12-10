@@ -47,6 +47,10 @@ exists because the Phase 0 spike leaked transcript content through a free-text d
 on its first run (`docs/jsonl_format_notes.md` §Spike hygiene); the same assumption
 ("secrets only live in values") would leak through this writer too if left unchecked.
 
+**Reopened a third time (D56, Session 131).** The assignment rule was anchored at line
+start, so a secret-named assignment in the middle of a command was stored unmasked
+unless it also looked like a long token. See `_redact_assignments`.
+
 Zero Claude-Code-specific imports — core-purity contract, `pyproject.toml`.
 """
 
@@ -182,20 +186,96 @@ def _key_looks_secret_named(key: str) -> bool:
     return bool(_SECRET_KEY_COMPONENT_PATTERN.search(f"_{normalized}_"))
 
 
-# --- .env-style `KEY=value` / `KEY: value` assignments embedded in free text --------
+# --- `KEY=value` / `KEY: value` assignments embedded in free text --------------------------
 #
 # Distinct from key-name-aware dict redaction above: this catches a secret-named
-# assignment *inside a string value* — a pasted `.env` file, a shell `export` dump, a
-# config snippet — where there is no dict key to inspect, only text. The key name and
-# `=`/`:` are preserved in the output; only the value is replaced, so the redacted
-# result stays legible (`DB_PASSWORD=[REDACTED]`).
+# assignment *inside a string value* — a `.env` file, a shell command, a header, a
+# connection flag — where there is no dict key to inspect, only text. The name and
+# `=`/`:` stay in the output; only the value is replaced (`DB_PASSWORD=[REDACTED]`).
+#
+# D56: the assignment may sit anywhere. The first version was anchored at line start, so
+# `mysql --password=...` or `cd x; PGPASSWORD=... psql` reached the ledger in the clear.
+# The rule reads in three steps, each linear (hooks redact every tool call): a whole run
+# of name characters followed by `=`/`:`, then whether that name is a secret's
+# (`_names_a_secret`), then the value that follows.
 
-_ENV_ASSIGNMENT_PATTERN = re.compile(
-    r"(?im)^([ \t]*(?:export[ \t]+)?"
-    r"(?=[A-Za-z0-9_]*(?:pass(?:word|wd)?|secret|api_?key|access_?key|auth_?token|"
-    r"session_?token|client_?secret|private_?key|credentials?|token)[A-Za-z0-9_]*[ \t]*[:=])"
-    r"[A-Za-z][A-Za-z0-9_]*[ \t]*[:=][ \t]*)(\S+)"
+_ASSIGNMENT_PATTERN = re.compile(r"(?<![A-Za-z0-9_-])([A-Za-z0-9_-]+)[ \t]*[:=][ \t]*")
+
+#: Where a line's assignment starts. A name there (the shell and `.env` grammar, no
+#: hyphen) is matched exactly as before D56: a secret word anywhere inside it.
+_LINE_START = re.compile(r"(?m)^[ \t]*(?:export[ \t]+)?")
+_LINE_START_NAME = re.compile(r"[A-Za-z][A-Za-z0-9_]*")
+_SECRET_ANYWHERE = re.compile(
+    r"(?i)pass(?:word|wd)?|secret|api_?key|access_?key|auth_?token|"
+    r"session_?token|client_?secret|private_?key|credentials?|token"
 )
+
+#: Anywhere else, ordinary text surrounds the assignment, so the secret word must end
+#: where it ends: `passes`, `passed` and `tokens` are other words, as in the field-name
+#: rule above. A capital letter starts a new word (`passwordHash`).
+_SECRET_WORD_ENDS = re.compile(
+    r"(?i:pass(?:word|wd|phrase)s?|secrets?|(?:secret|api|access|private)[_-]?keys?|"
+    r"credentials?|token)(?![a-z])"
+)
+
+#: The bare word `pass` is this product's everyday vocabulary ("not a pass: ...", a check
+#: named `tests-pass: ...`). Away from a line start it names a secret only when it ends
+#: the name and is followed by `=` (`DB_PASS=...`).
+_BARE_PASS = re.compile(r"(?i)pass$")
+
+
+def _names_a_secret(assignment: re.Match[str], at_line_start: bool) -> bool:
+    name = assignment.group(1)
+    if at_line_start and _LINE_START_NAME.fullmatch(name) and _SECRET_ANYWHERE.search(name):
+        return True
+    if _SECRET_WORD_ENDS.search(name):
+        return True
+    return "=" in assignment.group(0) and _BARE_PASS.search(name) is not None
+
+
+#: One word, as before, except that a quoted string opening the value is taken whole
+#: (`--password="two words"`). A quote followed by a space is a closing quote, not an
+#: opening one, so it never swallows the rest of the line.
+_ASSIGNED_VALUE = re.compile(r"""(?:"[^\s"][^"\n]*"|'[^\s'][^'\n]*')?\S*""")
+
+
+def _redact_assignments(text: str, *, line_start_rule: bool = True) -> tuple[str, bool]:
+    parts: list[str] = []
+    done = 0
+    line_starts = {start.end() for start in _LINE_START.finditer(text)} if line_start_rule else set()
+    for assignment in _ASSIGNMENT_PATTERN.finditer(text):
+        if assignment.start() < done or not _names_a_secret(assignment, assignment.start() in line_starts):
+            continue
+        value = _ASSIGNED_VALUE.match(text, assignment.end())
+        # A lone quote is the end of a string such as "token:", not a value.
+        if value is None or value.group(0) in ("", '"', "'"):
+            continue
+        parts += [text[done : assignment.end()], REDACTED_MARKER]
+        done = value.end()
+    if not parts:
+        return text, False
+    return "".join(parts) + text[done:], True
+
+
+def _is_strict_vendor_key(match: re.Match[str]) -> bool:
+    """A vendor shape that starts a word (`task-...` is not an `sk-` key), and for
+    `Bearer`, followed by something with a digit rather than by an ordinary phrase."""
+    if match.start() and match.string[match.start() - 1].isalnum():
+        return False
+    token = match.group(0)
+    return not token.lower().startswith("bearer") or _looks_secret_shaped(token.split()[-1])
+
+
+def mask_strict_secrets(text: str) -> str:
+    """Mask only what is a secret beyond reasonable doubt: a private-key block, a vendor
+    key, a `user:password@` URL, a secret-named assignment. The generic long-token rule
+    is left out on purpose: it also matches honest names such as
+    `unit_tests_for_billing_v1`."""
+    result = _PEM_BLOCK_PATTERN.sub(REDACTED_MARKER, text)
+    for pattern in _VENDOR_KEY_PATTERNS:
+        result = pattern.sub(lambda m: REDACTED_MARKER if _is_strict_vendor_key(m) else m.group(0), result)
+    result = _BASIC_AUTH_PATTERN.sub(REDACTED_MARKER, result)
+    return _redact_assignments(result, line_start_rule=False)[0]
 
 
 def _redact_string(value: str) -> tuple[str, bool]:
@@ -208,16 +288,6 @@ def _redact_string(value: str) -> tuple[str, bool]:
         if n:
             found = True
         return new_text
-
-    def _sub_env_assignment(text: str) -> str:
-        nonlocal found
-
-        def repl(m: re.Match[str]) -> str:
-            nonlocal found
-            found = True
-            return m.group(1) + REDACTED_MARKER
-
-        return _ENV_ASSIGNMENT_PATTERN.sub(repl, text)
 
     def _sub_generic(text: str) -> str:
         nonlocal found
@@ -237,7 +307,8 @@ def _redact_string(value: str) -> tuple[str, bool]:
     for pattern in _VENDOR_KEY_PATTERNS:
         result = _sub(pattern, result)
     result = _sub(_BASIC_AUTH_PATTERN, result)
-    result = _sub_env_assignment(result)
+    result, assigned = _redact_assignments(result)
+    found = found or assigned
     result = _sub_generic(result)
     return result, found
 

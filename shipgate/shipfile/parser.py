@@ -13,6 +13,8 @@ from typing import Any
 
 import yaml
 
+from shipgate.ledger.redaction import mask_strict_secrets
+
 from .validator import validate_shipfile
 
 #: Defaults applied when the field is present-but-omitted inside a *present* block, or
@@ -74,7 +76,8 @@ def parse_shipfile(text: str, *, source_path: str | None = None) -> Shipfile:
     try:
         data = yaml.safe_load(text)
     except yaml.YAMLError as exc:
-        raise ShipfileSyntaxError(f"shipfile is not valid YAML: {exc}") from exc
+        # YAML quotes the offending line, which may be a check name holding a secret.
+        raise ShipfileSyntaxError(f"shipfile is not valid YAML: {mask_strict_secrets(str(exc))}") from None
 
     errors = validate_shipfile(data)
     if errors:

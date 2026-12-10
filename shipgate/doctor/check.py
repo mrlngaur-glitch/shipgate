@@ -56,6 +56,7 @@ from pathlib import Path
 from typing import Any
 
 from shipgate.gate.checkers import iter_scanned_files, lint_command_interpreter
+from shipgate.ledger.condition_key import is_refused_check_id, refused_check_label
 from shipgate.shipfile import Shipfile
 
 #: The only condition types doctor inspects — see the module docstring for why the
@@ -98,6 +99,8 @@ class DoctorReport:
     checked_condition_ids: tuple[str, ...]
     skipped_condition_types: tuple[str, ...]
     warnings: tuple[DoctorWarning, ...] = ()
+    #: `done_conditions` positions (from 1) whose name holds a secret (D55).
+    refused_positions: tuple[int, ...] = ()
 
     @property
     def is_vacuous(self) -> bool:
@@ -119,7 +122,7 @@ class DoctorReport:
         stale. `False`, not `True`, when nothing was checked at all — see `is_vacuous`,
         which is the state that used to collapse into this property reading `True` on
         zero observations before the Session 010 fix."""
-        return bool(self.checked_condition_ids) and not self.stale
+        return bool(self.checked_condition_ids) and not self.stale and not self.refused_positions
 
 
 def _grep_has_any_match(project_root: Path, pattern: str) -> bool:
@@ -140,7 +143,13 @@ def run_doctor(shipfile: Shipfile, project_root: Path) -> DoctorReport:
     checked_ids: list[str] = []
     skipped_types: set[str] = set()
 
-    for condition in shipfile["done_conditions"]:
+    refused_positions: list[int] = []
+
+    for position, condition in enumerate(shipfile["done_conditions"], start=1):
+        if is_refused_check_id(condition["id"]):
+            # D55: its name is never printed; the position stands in for it.
+            refused_positions.append(position)
+            condition = {**condition, "id": refused_check_label(position)}
         condition_type: Any = condition.get("type")
         if condition_type is None:
             # EARS-style entry — no filesystem-facing field to check.
@@ -206,6 +215,7 @@ def run_doctor(shipfile: Shipfile, project_root: Path) -> DoctorReport:
         checked_condition_ids=tuple(checked_ids),
         skipped_condition_types=tuple(sorted(skipped_types)),
         warnings=tuple(warnings),
+        refused_positions=tuple(refused_positions),
     )
 
 

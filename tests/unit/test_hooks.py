@@ -1177,3 +1177,12 @@ def test_progress_write_failure_does_not_take_down_the_gate(tmp_path, monkeypatc
 
     types = _record_types(tmp_path)
     assert "gate_evaluation" in types  # the gate still completed despite progress failing
+
+
+def test_a_mid_line_password_in_a_command_never_reaches_disk(tmp_path):
+    payload = _payload(tmp_path, tool_input={"command": "cd db; PGPASSWORD=hunter2 psql -c 'select 1'"})
+    pretooluse.run(payload)
+
+    raw_bytes = _ledger_path(tmp_path).read_bytes()
+    assert b"hunter2" not in raw_bytes
+    assert b"PGPASSWORD=[REDACTED]" in raw_bytes

@@ -23,6 +23,7 @@ from shipgate.discipline.session import (
     NoSessionRecordedError,
     current_session_id,
     open_project_ledger,
+    resolve_declaring_session,
 )
 
 runner = CliRunner()
@@ -369,3 +370,20 @@ def test_declare_env_var_binds_session(monkeypatch, tmp_path: Path):
             "SELECT session_id FROM events WHERE record_type = 'high_risk_change'"
         ).fetchone()
     assert row[0] == "sess-env"
+
+
+def test_a_declare_command_carrying_a_secret_still_binds_to_its_session(tmp_path: Path):
+    """D56 masks more of a recorded command; the session pointer must survive it."""
+    _write_shipfile(tmp_path)
+    _fire_real_pretooluse_hook(
+        tmp_path,
+        "sess-with-secret",
+        command='API_TOKEN=abc123 python -m shipgate.cli declare-task-class high_risk_change "x"',
+    )
+
+    with open_project_ledger(tmp_path) as writer:
+        resolved = resolve_declaring_session(writer, tmp_path)
+        stored = writer.connection.execute("SELECT raw_payload_redacted FROM events").fetchone()[0]
+
+    assert resolved.session_id == "sess-with-secret"
+    assert "abc123" not in stored

@@ -50,6 +50,7 @@ from shipgate.discipline import (
 from shipgate.doctor import check_hook_wiring, run_doctor
 from shipgate.gate.blast_radius import record_high_risk_change
 from shipgate.gate.checkers import lint_command_interpreter
+from shipgate.ledger.condition_key import refused_check_reason
 from shipgate.ledger.writer import LedgerWriter
 from shipgate.report import (
     find_green_inconsistency,
@@ -343,6 +344,8 @@ def doctor(
             f"module docstring): {', '.join(report.skipped_condition_types)}"
         )
     typer.echo(f"Checked {len(report.checked_condition_ids)} condition(s).")
+    for position in report.refused_positions:
+        typer.echo(f"REFUSED: {refused_check_reason(position)}.")
 
     # Interpreter lint (fleet field report 2026-11-29): advisory warnings print
     # regardless of the staleness verdict below — a bare `python`/`pytest` command
@@ -369,8 +372,10 @@ def doctor(
         for ref in report.stale:
             typer.echo(f"  - [{ref.condition_id}] {ref.condition_type}.{ref.field}={ref.value!r}: {ref.reason}")
         shipfile_tier = "broken"
-    else:
+    elif not report.refused_positions:
         typer.echo(f"Clean — {len(report.checked_condition_ids)} reference(s) checked, none stale.")
+    if report.refused_positions:
+        shipfile_tier = "broken"
 
     typer.echo("\n== Hook wiring ==")
     wiring = check_hook_wiring(project_dir)

@@ -518,8 +518,16 @@ jobs:
           # = 800 — a subtotal. Superseded below — this is no longer the current count.
           # + 1 net in tests/unit/test_cli_report.py — D53: `status` prints no trace of a hidden name
           #      (two D46 tests replaced by three).
-          # = 801 — the current count
-          MIN_TESTS: 801
+          # = 801 — a subtotal. Superseded below — this is no longer the current count.
+          # + 38 in tests/unit/test_redaction.py, test_hooks.py and test_cli_declare_task_class.py —
+          #      D56: a secret-named assignment is masked anywhere in a line.
+          # + 31 tests/unit/test_refused_check_names.py — D55: a check whose name holds a secret
+          #      is refused on its own.
+          # = 870 — a subtotal. Superseded below — this is no longer the current count.
+          # + 10 tests/unit/test_release_workflow.py — the release workflow's limits: one
+          #      job may write, pinned GitHub actions only, version check before attest.
+          # = 880 — the current count
+          MIN_TESTS: 880
 
       - name: Tests
         run: python -m pytest
