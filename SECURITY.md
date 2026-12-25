@@ -33,7 +33,8 @@ the latest commit on `main` is supported — there is no backport policy yet.
 
 Issues 1 and 2 are fixed in `v0.1.1`. Issues 3 and 5 are fixed in `v0.1.2`. Issue 4 is by design.
 Issues 6 to 10 are limits that still apply to `v0.1.3`. Issues 11 and 12 are partly fixed in `v0.1.3`
-(new records only). The [README](README.md#known-issues-2026-12-09) describes each one in full.
+(new records only). Issues 13 and 14, added on 2026-12-25, apply to every version so far.
+The [README](README.md#known-issues-2026-12-09) describes each one in full.
 
 1. Fixed in `v0.1.1` (2026-12-08): after a pass, a later re-check that observed nothing (for
    example, all tests deleted) still counted as a pass.
@@ -52,6 +53,9 @@ Issues 6 to 10 are limits that still apply to `v0.1.3`. Issues 11 and 12 are par
     name in plain text. A check whose name holds a recognisable secret is now refused.
 12. Partly fixed in `v0.1.3` (new records only): ledgers written before `v0.1.3` may hold short passwords
     from recorded commands. Replace any such secret.
+13. Open: `tests_pass` can show `verified` when your tests did not pass (all skipped, pytest exiting
+    with an error but no failed test, or an all-skipped `junit_report`).
+14. By design for now: an agent that edits `shipfile.yaml` changes what "done" means.
 
 ## What's already enforced, and how to verify it yourself
 
@@ -209,9 +213,10 @@ the same set:
   macOS arm64, and macOS x86_64 are still installable but unverified here — see
   `requirements.lock`'s own header for the exact commands used to generate each hash and
   the same claim stated in full.
-- **A user installing the published ShipGate package** does not go through
-  `requirements.lock` at all — `pip install shipgate` resolves against the version
-  *ranges* declared in `pyproject.toml`'s `dependencies` (e.g. `rich>=13.9,<16`), and gets
+- **A user installing a built ShipGate wheel** (attached to GitHub releases from `v0.1.3`)
+  does not go through `requirements.lock` at all. This project publishes nothing to PyPI, and
+  `pip install shipgate` installs a different, unrelated project. Installing the wheel resolves
+  against the version *ranges* declared in `pyproject.toml`'s `dependencies` (e.g. `rich>=13.9,<16`), and gets
   whatever version satisfies that range at install time. **This set is not what
   `pip-audit` checks**, and previously (until 2026-08-17) this file said the opposite —
   corrected once that was found. The ranges carry upper bounds

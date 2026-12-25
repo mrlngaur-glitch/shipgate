@@ -72,9 +72,8 @@ docs/private_public_map.md export-ignore
 docs/launch_essay_scaffold.md export-ignore
 # Private fleet-health tool and its notes: names other projects and their defects.
 fleet_tools/ export-ignore
-"v3 research on controlling ai for best output.txt" export-ignore
-"Devin_improvement suggestions_shipgate.md" export-ignore
-"Claude_improvement suggestions_shipgate.md" export-ignore
+# Private research: commercial plan, business notes, name and review reports.
+Research/ export-ignore
 
 # Pilot//fleet correspondence -- never public. Contains other projects private
 # operational detail (deadlines, strategy, their own defect registers) shared with this

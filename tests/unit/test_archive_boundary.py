@@ -77,21 +77,9 @@ NEVER_PUBLISH_TOP_LEVEL = {
                              # rewrite -- references internal narrative material not
                              # meant for a public audience; a draft outline of a doc
                              # that doesn't exist yet, no value to a stranger either way
-    "v3 research on controlling ai for best output.txt",  # founder's private research
-                             # notes on controlling AI output -- internal working material,
-                             # same class as the other internal-process docs above, added
-                             # to the repo 2026-09-01, ruled never-publish this session
-                             # (Session 036) when the closed-world check caught it unruled
-    "Devin_improvement suggestions_shipgate.md",  # analyst cross-review of the v3 research
-                             # against ShipGate capabilities -- internal working material,
-                             # references the never-publish v3 research file and the private
-                             # source tree; not meant for a public audience
-    "Claude_improvement suggestions_shipgate.md",  # this analyst's independent cross-review
-                             # of the same v3 research -- same class as Devin's review above:
-                             # references the never-publish v3 research file and internal
-                             # repo state; committed Session 041, missed by that session's
-                             # own closed-world check (caught and fixed the same session it
-                             # was committed, not a later one)
+    "Research",  # directory -- private research (commercial plan, business notes, review
+                 # reports, probe scripts); now holds the three root research files
+                 # ruled never-publish on 2026-09 (Sessions 036-041)
     ".claude",  # SUPERSEDED ruling (P38 -> founder ruling 2026-11-11, Session 079):
                 # settings.json was PUBLISHED as dogfooded wiring worth showing; the
                 # founder ruled it machine-local instead -- absolute per-machine

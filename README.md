@@ -4,6 +4,9 @@
 
 **Why this exists:** [read the essay](docs/why-shipgate.md).
 
+> **Not on PyPI: do not run `pip install shipgate`.** It installs a different, unrelated project
+> that has the same name. Install this one from a clone, as shown in the [Quickstart](#quickstart).
+
 AI coding agents constantly fall into a classic trap: declaring victory the moment code is written to disk, regardless of whether declared done-conditions actually ran or produced evidence. I built ShipGate to close that loop by establishing an independent validation layer—because an AI should never grade its own homework.
 
 **What it does:** Run `shipgate init` to wire Claude Code hooks that write to a local,
@@ -39,7 +42,8 @@ code actually runs, not just exists on disk.
 
 Issues 1 and 2 are fixed in `v0.1.1` (2026-12-08). Issues 3 and 5 are fixed in `v0.1.2`. Issue 4
 is by design. Issues 6 to 10 are limits that still apply to `v0.1.3`. Issues 11 and 12 are partly
-fixed in `v0.1.3` (new records only); each says what remains and what to do.
+fixed in `v0.1.3` (new records only); each says what remains and what to do. Issues 13 and 14
+were added on 2026-12-25 and apply to every version so far.
 
 1. **Fixed in `v0.1.1` (2026-12-08): a pass could outlive its evidence.** In `v0.1.0`, after a
    check had passed once in a session, a later re-check that observed nothing still counted as a
@@ -113,6 +117,17 @@ fixed in `v0.1.3` (new records only); each says what remains and what to do.
     rule also hides some ordinary text, for example whatever follows `token:` or `token_count=`.
     If a `runtime_evidence` check looks for a marker written as a secret-named assignment, it will
     no longer find it in new records.
+13. **Open: `tests_pass` can show `verified` when your tests did not pass.** The check looks for
+    failures and does not require a pass. It can show `verified` when every test is skipped or
+    marked `xfail`; when pytest exits with an error but reports no failed test (for example, your
+    coverage threshold is not met, or pytest is set not to write its results file); and, with
+    `junit_report`, when the tests in the report were all skipped. Until this is fixed, do not
+    rely on a `tests_pass` green alone: run your tests yourself and check how many passed and
+    that pytest exited with code 0.
+14. **By design for now: editing `shipfile.yaml` changes what "done" means.** The gate trusts the
+    shipfile as it finds it. An agent that relaxes or removes a done-condition during a session
+    gets a green against the weaker condition. Review changes to `shipfile.yaml` as you would
+    review code. See `SECURITY.md`, "Known limitations".
 
 ShipGate converts rough plain-English requests into machine-checkable contracts, and refuses to
 accept an agent's work until its claims are verified against recorded evidence **by a party that
